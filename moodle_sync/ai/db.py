@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -60,13 +61,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at REAL NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
-CREATE INDEX IF NOT EXISTS idx_jobs_tg_msg ON jobs(telegram_message_id);
-CREATE INDEX IF NOT EXISTS idx_jobs_out_rel ON jobs(output_rel_path);
-
 CREATE TABLE IF NOT EXISTS api_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id INTEGER REFERENCES jobs(id),
+    provider TEXT NOT NULL DEFAULT 'anthropic',
     model TEXT NOT NULL,
     input_tokens INTEGER NOT NULL CHECK(input_tokens >= 0),
     output_tokens INTEGER NOT NULL CHECK(output_tokens >= 0),
@@ -83,10 +81,14 @@ CREATE TABLE IF NOT EXISTS meta (
 MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("rel_path", "TEXT NOT NULL DEFAULT ''"),
     ("moodle_file_id", "TEXT NOT NULL DEFAULT ''"),
+    ("telegram_message_id", "INTEGER"),
     ("output_rel_path", "TEXT NOT NULL DEFAULT ''"),
     ("cached_file_type", "TEXT NOT NULL DEFAULT ''"),
     ("cached_pages_json", "TEXT NOT NULL DEFAULT ''"),
     ("cached_tabular_context", "TEXT NOT NULL DEFAULT ''"),
+)
+USAGE_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("provider", "TEXT NOT NULL DEFAULT 'anthropic'"),
 )
 
 
@@ -164,10 +166,18 @@ def _row_to_job(row: sqlite3.Row) -> JobRecord:
 
 
 def _migrate_schema(conn: sqlite3.Connection) -> None:
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+    existing_jobs = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
     for col, col_def in MIGRATION_COLUMNS:
-        if col not in existing:
+        if col not in existing_jobs:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {col_def}")
+    existing_usage = {row["name"] for row in conn.execute("PRAGMA table_info(api_usage)").fetchall()}
+    for col, col_def in USAGE_MIGRATION_COLUMNS:
+        if col not in existing_usage:
+            conn.execute(f"ALTER TABLE api_usage ADD COLUMN {col} {col_def}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_tg_msg ON jobs(telegram_message_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_out_rel ON jobs(output_rel_path)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_provider_ts ON api_usage(provider, created_at)")
 
 
 class AIDatabase:
@@ -287,7 +297,7 @@ class AIDatabase:
             )
 
     def set_selected_model(self, job_id: int, tier: str) -> None:
-        normalized = "strong" if tier == "strong" else "light"
+        normalized = ai_config.normalize_tier(tier)
         with self._connect() as conn:
             conn.execute(
                 "UPDATE jobs SET selected_model = ?, updated_at = ? WHERE id = ?",
@@ -386,26 +396,71 @@ class AIDatabase:
                 (JobStatus.BUDGET_BLOCKED.value, reason[:1000], time.time(), job_id),
             )
 
-    def record_usage(self, job_id: int | None, model: str, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
+    def release_to_proposed(self, job_id: int) -> None:
+        """Return a claimed job back to PROPOSED (e.g. on HTTP 429) without discarding its cache."""
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO api_usage (job_id, model, input_tokens, output_tokens, cost_usd, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (job_id, model, max(0, int(input_tokens)), max(0, int(output_tokens)), max(0.0, float(cost_usd)), time.time()),
+                "UPDATE jobs SET status = ?, last_error = '', updated_at = ? WHERE id = ? AND status = ?",
+                (JobStatus.PROPOSED.value, time.time(), job_id, JobStatus.PROCESSING.value),
             )
 
-    def total_spent_usd(self) -> float:
+    def record_usage(
+        self,
+        job_id: int | None,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float,
+        *,
+        provider: str = "anthropic",
+    ) -> None:
+        prov = (provider or "anthropic").strip().lower()
         with self._connect() as conn:
-            row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM api_usage").fetchone()
+            conn.execute(
+                "INSERT INTO api_usage (job_id, provider, model, input_tokens, output_tokens, cost_usd, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (job_id, prov, model, max(0, int(input_tokens)), max(0, int(output_tokens)), max(0.0, float(cost_usd)), time.time()),
+            )
+
+    def total_spent_usd(self, provider: str | None = None) -> float:
+        with self._connect() as conn:
+            if provider is not None:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM api_usage WHERE provider = ?",
+                    (provider.strip().lower(),),
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM api_usage").fetchone()
             return float(row["total"]) if row else 0.0
 
-    def usage_summary(self) -> dict:
+    def daily_call_count(self, provider: str, now_ts: float | None = None) -> int:
+        ts = time.time() if now_ts is None else now_ts
+        start_of_day = datetime.fromtimestamp(ts).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens), 0) AS in_tok, "
-                "COALESCE(SUM(output_tokens), 0) AS out_tok, COALESCE(SUM(cost_usd), 0.0) AS spent "
-                "FROM api_usage"
+                "SELECT COUNT(*) AS cnt FROM api_usage WHERE provider = ? AND created_at >= ?",
+                (provider.strip().lower(), start_of_day),
             ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def usage_summary(self, provider: str | None = None) -> dict:
+        with self._connect() as conn:
+            if provider is not None:
+                prov = provider.strip().lower()
+                row = conn.execute(
+                    "SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens), 0) AS in_tok, "
+                    "COALESCE(SUM(output_tokens), 0) AS out_tok, COALESCE(SUM(cost_usd), 0.0) AS spent "
+                    "FROM api_usage WHERE provider = ?",
+                    (prov,),
+                ).fetchone()
+                daily = self.daily_call_count(prov)
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens), 0) AS in_tok, "
+                    "COALESCE(SUM(output_tokens), 0) AS out_tok, COALESCE(SUM(cost_usd), 0.0) AS spent "
+                    "FROM api_usage"
+                ).fetchone()
+                daily = 0
             counts = {
                 r["status"]: r["cnt"]
                 for r in conn.execute("SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status").fetchall()
@@ -415,6 +470,7 @@ class AIDatabase:
             "input_tokens": int(row["in_tok"]),
             "output_tokens": int(row["out_tok"]),
             "spent_usd": float(row["spent"]),
+            "daily_calls": daily,
             "jobs_by_status": counts,
         }
 

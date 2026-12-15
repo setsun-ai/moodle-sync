@@ -51,18 +51,22 @@ class IngestResult:
 
 @dataclass(frozen=True)
 class ExecutionResult:
-    status: str  # "done" | "already_processed" | "oversized" | "budget_blocked" | "failed" | "not_found"
+    status: str  # "done" | "already_processed" | "oversized" | "budget_blocked" | "daily_limit_blocked" | "rate_limited" | "failed" | "not_found"
     job: ai_db.JobRecord | None = None
     output_path: Path | None = None
     output_rel_path: str = ""
     markdown_content: str = ""
     tldr: tuple[str, ...] = ()
+    provider: str = ""
     model: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    cost_known: bool = True
     spent_usd: float = 0.0
     budget_usd: float = 0.0
+    daily_used: int = 0
+    daily_limit: int = 0
     error: str = ""
 
 
@@ -415,18 +419,21 @@ def _render_output_markdown(
 def _run_llm_chunks(
     guarded: llm.BudgetGuardedClient, mode: classifier.AnalysisMode, doc: extractors.ExtractedDocument,
     job: ai_db.JobRecord, course: str, model_name: str, cls: classifier.ClassificationResult,
-) -> tuple[str, int, int, float, str]:
+) -> tuple[str, int, int, float, str, bool]:
     use_chunks = (
         mode == classifier.AnalysisMode.SOLUTIONS
         and cls.estimated_task_count > 8
         and not CUSTOM_SUBSET_CUE_RE.search(job.custom_instruction)
     )
     chunks = prompts.split_task_chunks(doc.text, max_tasks_per_chunk=8) if use_chunks else [("", doc.text)]
-    est_cost = cls.est_cost_strong if job.selected_model == "strong" else cls.est_cost_light
+    est_total = classifier.estimate_cost_usd_optional(
+        cls.est_input_tokens, cls.est_output_tokens, model_name, provider_name=guarded.provider,
+    )
 
     total_in = total_out = 0
     total_cost = 0.0
     used_model = model_name
+    all_cost_known = True
     parts: list[str] = []
     for idx, (label, chunk_text) in enumerate(chunks, 1):
         chunk_note = f"{label} (paczka {idx}/{len(chunks)})" if len(chunks) > 1 else ""
@@ -434,16 +441,18 @@ def _run_llm_chunks(
             mode, doc, course_name=course, custom_instruction=job.custom_instruction,
             page_range=job.page_range, chunk_note=chunk_note, override_text=chunk_text,
         )
+        chunk_est = None if est_total is None else (est_total / len(chunks))
         response = guarded.complete(
             llm.LLMRequest(model=model_name, system=payload.system, user=payload.user, max_tokens=payload.max_output_tokens),
-            job_id=job.id, estimated_cost_usd=est_cost / len(chunks),
+            job_id=job.id, estimated_cost_usd=chunk_est,
         )
         total_in += response.usage.input_tokens
         total_out += response.usage.output_tokens
         total_cost += response.usage.cost_usd
+        all_cost_known = all_cost_known and response.usage.cost_known
         used_model = response.usage.model
         parts.append(f"## Paczka {idx}: {label}\n\n{response.text}" if len(chunks) > 1 else response.text)
-    return "\n\n---\n\n".join(parts), total_in, total_out, total_cost, used_model
+    return "\n\n---\n\n".join(parts), total_in, total_out, total_cost, used_model, all_cost_known
 
 
 def _oversized_error(doc: extractors.ExtractedDocument) -> str:
@@ -497,21 +506,33 @@ def execute_job(
     if not database.claim_for_processing(job.id, mode.value, allow_rerun_from_done=allow_rerun_from_done):
         return ExecutionResult(status="already_processed", job=database.get_job(job.id))
 
-    guarded = llm.BudgetGuardedClient(client or llm.ClaudeClient(), database)
+    resolved_client = client or llm.create_client()
+    provider_name = getattr(resolved_client, "provider_name", None) or ai_config.active_provider()
+    guarded = llm.BudgetGuardedClient(resolved_client, database, provider=provider_name)
+    model_name = ai_config.model_for_tier(job.selected_model, provider_name)
     try:
-        body, total_in, total_out, total_cost, used_model = _run_llm_chunks(
-            guarded, mode, doc, job, effective_course, ai_config.model_for_tier(job.selected_model), cls,
+        body, total_in, total_out, total_cost, used_model, cost_known = _run_llm_chunks(
+            guarded, mode, doc, job, effective_course, model_name, cls,
+        )
+    except llm.RateLimitError as e:
+        database.release_to_proposed(job.id)
+        return ExecutionResult(status="rate_limited", job=database.get_job(job.id), provider=provider_name, error=str(e))
+    except llm.DailyLimitExceededError as e:
+        database.release_to_proposed(job.id)
+        return ExecutionResult(
+            status="daily_limit_blocked", job=database.get_job(job.id), provider=provider_name,
+            daily_used=e.used_today, daily_limit=e.limit_today, error=str(e),
         )
     except llm.BudgetExceededError as e:
         database.mark_budget_blocked(job.id, str(e))
         return ExecutionResult(
-            status="budget_blocked", job=database.get_job(job.id),
+            status="budget_blocked", job=database.get_job(job.id), provider=provider_name,
             spent_usd=e.spent_usd, budget_usd=e.limit_usd, error=str(e),
         )
     except llm.LLMError as e:
         safe_err = llm.redact_secrets(str(e))
         database.mark_failed(job.id, safe_err)
-        return ExecutionResult(status="failed", job=database.get_job(job.id), error=safe_err)
+        return ExecutionResult(status="failed", job=database.get_job(job.id), provider=provider_name, error=safe_err)
 
     full_md = _render_output_markdown(
         job=job, mode=mode, model=used_model, body=body,
@@ -524,9 +545,14 @@ def execute_job(
     if write_output:
         persist_and_upload_output(out_path, out_rel_path, full_md, download_root=root, upload_to_cloud=upload_to_cloud)
     database.mark_done(job.id, str(out_path), output_rel_path=out_rel_path, keep_cache=(mode == classifier.AnalysisMode.OPTIONS))
+    policy = ai_config.budget_policy(provider_name)
     return ExecutionResult(
         status="done", job=database.get_job(job.id), output_path=out_path, output_rel_path=out_rel_path,
         markdown_content=full_md, tldr=tuple(prompts.extract_tldr(body, max_bullets=5)),
-        model=used_model, input_tokens=total_in, output_tokens=total_out, cost_usd=total_cost,
-        spent_usd=database.total_spent_usd(), budget_usd=ai_config.budget_usd(),
+        provider=provider_name, model=used_model, input_tokens=total_in, output_tokens=total_out,
+        cost_usd=total_cost, cost_known=cost_known,
+        spent_usd=database.total_spent_usd(provider=provider_name),
+        budget_usd=policy.budget_usd or 0.0,
+        daily_used=database.daily_call_count(provider_name),
+        daily_limit=policy.daily_limit,
     )

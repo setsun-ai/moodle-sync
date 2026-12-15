@@ -87,10 +87,23 @@ def estimate_tokens(text: str, prompt_overhead: int = PROMPT_OVERHEAD_TOKENS) ->
     return math.ceil(len(text) / CHARS_PER_TOKEN) + prompt_overhead
 
 
-def estimate_cost_usd(input_tokens: int, output_tokens: int, model_name: str) -> float:
-    """Compute estimated USD cost from token counts and model family pricing."""
-    in_price, out_price = ai_config.model_pricing(model_name)
+def estimate_cost_usd_optional(
+    input_tokens: int, output_tokens: int, model_name: str, provider_name: str | None = None,
+) -> float | None:
+    """Compute estimated USD cost, or None when the model is not in the pricing table."""
+    prices = ai_config.model_pricing(model_name, provider_name=provider_name)
+    if prices is None:
+        return None
+    in_price, out_price = prices
     return (input_tokens * in_price + output_tokens * out_price) / 1_000_000.0
+
+
+def estimate_cost_usd(
+    input_tokens: int, output_tokens: int, model_name: str, provider_name: str | None = None,
+) -> float:
+    """Compute estimated USD cost from token counts and model pricing (0.0 if unknown)."""
+    cost = estimate_cost_usd_optional(input_tokens, output_tokens, model_name, provider_name=provider_name)
+    return 0.0 if cost is None else cost
 
 
 def count_tasks(text: str) -> int:
