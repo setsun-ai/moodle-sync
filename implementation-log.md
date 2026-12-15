@@ -92,3 +92,11 @@ Nowy, opcjonalny podpakiet `moodle_sync/ai/` odizolowany od rdzenia (domyślnie 
 - **Spójny backup i restore `ai_state.db`** ([storage.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/storage.py)):
   - `backup_state()` robi spójną migawkę SQLite (`Connection.backup`) i wysyła `ai_state.db` obok JSON-ów; `restore()` weryfikuje ją przez `PRAGMA quick_check`.
 - Weryfikacja: `.venv/bin/python -m pytest -q` -> **829 passed** (+7 nowych testów w `tests/test_ai_lifecycle.py`), `.venv/bin/ruff check .` -> **0 błędów**.
+
+### Naprawa buga wyznaczania nazwy kursu dla `--dir` i ujednolicenie logiki — zakończona
+- **Przyczyna źródłowa**: `_dry_run_scan()` i `run_cli("scan")` w [__init__.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/__init__.py) przekazywały `download_root=core_config.download_dir()` zamiast faktycznego katalogu przekazanego przez `--dir`, przez co pliki spoza `DOWNLOAD_DIR` wpadały w fallback `parts[-3]` w `infer_course_name()` i brały nazwę katalogu nadrzędnego (np. `test_ai`) zamiast podfolderu kursu (`angielski`). Ponadto `service.py` w dwóch miejscach wywoływał bezpośrednio `files_mod.course_of_path()`, który dla płaskich plików zwracał nazwę pliku jako nazwę kursu.
+- **Zmiany**:
+  - Ujednolicono wyznaczanie nazwy kursu w jednej czystej funkcji `filters.infer_course_name(path, download_root)` ([filters.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/filters.py)) obsługującej `--dir`, `DOWNLOAD_DIR`, ścieżki względne ze `state.json` i `rclone lsf`, prefiksy semestrów (`Semester N`/`Semestr N`) oraz czytelny fallback `"General"` dla plików leżących bezpośrednio w katalogu głównym.
+  - Dodano `_scan_root_for(target)` w [__init__.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/__init__.py) i usunięto bezpośrednie wywołania `files_mod.course_of_path()` w [service.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/service.py).
+  - Dodano testy regresyjne `TestCourseNameInference` w [test_ai_lifecycle.py](file:///home/nekki/Github/tools/moodle-sync/tests/test_ai_lifecycle.py).
+- **Weryfikacja**: `.venv/bin/python -m pytest -q` -> **833 passed**, `.venv/bin/ruff check .` -> **0 błędów**.

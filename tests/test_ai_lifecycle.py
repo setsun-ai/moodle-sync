@@ -6,7 +6,7 @@ from pypdf import PdfWriter
 
 from moodle_sync import config, files, interactive, notify, runner, state as state_mod, storage
 from moodle_sync.__main__ import main as cli_main
-from moodle_sync.ai import classifier, config as ai_config, db as ai_db, llm, service, telegram as ai_tg
+from moodle_sync.ai import classifier, config as ai_config, db as ai_db, filters, llm, service, telegram as ai_tg
 
 
 def _make_pdf(path: Path, pages_text: list[str]) -> Path:
@@ -339,3 +339,52 @@ class TestSQLiteBackupAndRestore:
         assert restored_db.get_by_sha256("keepme") is not None
         assert restored_db.total_spent_usd() == 0.42
         assert runner.run_ai_step() == 2  # still disabled by default
+
+
+class TestCourseNameInference:
+    def test_cli_dry_run_dir_uses_first_subdir_as_course_name_not_root_dir(self, tmp_path, monkeypatch, capsys):
+        """Regression: `ai scan --dry-run --dir /tmp/test_ai` with /tmp/test_ai/angielski/file.pdf."""
+        monkeypatch.setenv("AI_COURSE_WHITELIST", "angielski")
+        scan_root = tmp_path / "test_ai"
+        _make_pdf(
+            scan_root / "angielski" / "Describing_Graphs_Trends_Charts_C1 (SV).pdf",
+            ["Complete the gaps with C1 vocabulary describing upward trends and charts. " * 4],
+        )
+        assert cli_main(["ai", "scan", "--dry-run", "--dir", str(scan_root)]) == 0
+        out = capsys.readouterr().out
+        assert "[PROPOSE] angielski / Describing_Graphs_Trends_Charts_C1 (SV).pdf" in out
+        assert "course_not_whitelisted" not in out
+        assert "test_ai /" not in out
+
+    def test_cli_dry_run_dir_nested_subfolder_uses_first_segment_under_root(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("AI_COURSE_WHITELIST", "Jezyk angielski II")
+        scan_root = tmp_path / "test_ai"
+        _make_pdf(
+            scan_root / "Jezyk angielski II" / "Cwiczenia" / "Tydzien 1" / "unit5.pdf",
+            ["Complete the gaps and role card discussion questions for C1 students. " * 4],
+        )
+        assert cli_main(["ai", "scan", "--dry-run", "--dir", str(scan_root)]) == 0
+        out = capsys.readouterr().out
+        assert "[PROPOSE] Jezyk angielski II / unit5.pdf" in out
+        assert "Cwiczenia /" not in out
+        assert "Tydzien 1 /" not in out
+        assert "test_ai /" not in out
+
+    def test_flat_folder_file_directly_in_root_uses_predictable_fallback(self, tmp_path, capsys):
+        scan_root = tmp_path / "flat_dir"
+        pdf = _make_pdf(scan_root / "notes.pdf", ["Linear algebra eigenvalues and eigenvectors explanation " * 4])
+        assert filters.infer_course_name(pdf, scan_root) == "General"
+        assert filters.infer_course_name("notes.pdf") == "General"
+        assert cli_main(["ai", "scan", "--dry-run", "--dir", str(scan_root)]) == 0
+        out = capsys.readouterr().out
+        assert "[PROPOSE] General / notes.pdf" in out
+
+    def test_unified_course_inference_across_semester_and_relative_paths(self, tmp_path):
+        root = tmp_path / "downloads"
+        assert filters.infer_course_name(root / "angielski" / "a.pdf", root) == "angielski"
+        assert filters.infer_course_name(root / "Jezyk angielski II" / "Cwiczenia" / "a.pdf", root) == "Jezyk angielski II"
+        assert filters.infer_course_name(root / "Semester 2" / "Jezyk angielski II" / "Cwiczenia" / "a.pdf", root) == "Jezyk angielski II"
+        assert filters.infer_course_name(root / "Semestr 3" / "Statystyka" / "a.pdf", root) == "Statystyka"
+        assert filters.infer_course_name("ML/Lectures/w1.pdf") == "ML"
+        assert filters.infer_course_name("Semester 2/ML/Lectures/w1.pdf") == "ML"
+        assert filters.infer_course_name("flat_file.pdf") == "General"

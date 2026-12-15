@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .. import config as core_config, files as files_mod, state as state_mod, storage
+from .. import config as core_config, state as state_mod, storage
 from . import classifier, config as ai_config, db as ai_db, extractors, filters, llm, prompts
 
 COPY_SUFFIX_RE = re.compile(r"\s+\(\d+\)$")
@@ -155,7 +155,7 @@ def dry_run_metadata(
     items: list[DryRunItem] = []
     for rel in ordered:
         virtual_path = Path(rel)
-        course = files_mod.course_of_path(rel)
+        course = filters.infer_course_name(rel)
         skip_reason = filters.check_auto_skip(virtual_path, course)
         if skip_reason is not None:
             items.append(DryRunItem(path=virtual_path, course_name=course, action="auto_skip", reason=skip_reason))
@@ -550,7 +550,7 @@ def execute_job(
         return ExecutionResult(status="failed", job=job, error=str(e))
 
     current_rel = resolve_current_rel_path(job, root)
-    effective_course = files_mod.course_of_path(current_rel) if current_rel else job.course_name
+    effective_course = filters.infer_course_name(current_rel) if current_rel else job.course_name
     cls = classifier.classify_document(doc, effective_course)
     if cls.oversized:
         return ExecutionResult(

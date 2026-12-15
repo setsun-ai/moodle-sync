@@ -88,13 +88,24 @@ def run_sync_step(ai_override: bool | None = None) -> int:
     return 0
 
 
+def _scan_root_for(target: Path) -> Path | None:
+    """Choose the course-inference root for an explicit scan target (--dir or file path)."""
+    resolved = target.resolve()
+    if resolved.is_dir():
+        return resolved
+    dl_root = core_config.download_dir()
+    if resolved.is_relative_to(dl_root):
+        return dl_root
+    return None
+
+
 def _dry_run_scan(target_arg: str) -> int:
     from . import service
 
     if target_arg:
         target = Path(target_arg).resolve()
         scan_paths = service.collect_scan_paths(target)
-        items = service.dry_run_files(scan_paths, download_root=core_config.download_dir())
+        items = service.dry_run_files(scan_paths, download_root=_scan_root_for(target))
         print(service.format_dry_run_report(items))
         return 0
 
@@ -162,7 +173,8 @@ def run_cli(action: str, *, path: str = "", scan_dir: str = "", dry_run: bool = 
         target = Path(target_arg).resolve() if target_arg else core_config.download_dir()
         scan_paths = service.collect_scan_paths(target)
         database = ai_db.AIDatabase()
-        ingest = service.ingest_new_files(scan_paths, download_root=core_config.download_dir(), db=database)
+        scan_root = _scan_root_for(target) if target_arg else core_config.download_dir()
+        ingest = service.ingest_new_files(scan_paths, download_root=scan_root, db=database)
         sent = ai_tg.send_proposals(ingest, db=database)
         print(
             f"AI scan: proposed={len(ingest.proposed)} (sent={sent}), "

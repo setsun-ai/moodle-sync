@@ -4,9 +4,15 @@ import hashlib
 import re
 from pathlib import Path
 
-from .. import files as files_mod
+from .. import files as files_mod, studyplan
 from ..textutil import normalize_for_matching
 from . import config as ai_config
+
+CATEGORY_DIRS = frozenset(
+    normalize_for_matching(name)
+    for lang_map in files_mod.FOLDER_NAMES.values()
+    for name in lang_map.values()
+)
 
 SUPPORTED_EXTENSIONS = frozenset({".pdf", ".pptx", ".ipynb", ".py"})
 
@@ -100,20 +106,45 @@ def check_auto_skip(path: Path, course_name: str = "") -> str | None:
     return None
 
 
-def infer_course_name(path: Path, download_root: Path | None = None) -> str:
-    """Determine course name from path relative to DOWNLOAD_DIR (or fallback to parent directory)."""
-    resolved = path.resolve()
+def _course_from_relative_parts(parts: tuple[str, ...]) -> str:
+    """Derive course name from path parts relative to a scan/download root (excludes filename)."""
+    if len(parts) < 2:
+        return "General"
+    if len(parts) >= 3 and studyplan.is_semester_folder(parts[0]):
+        return parts[1]
+    return parts[0]
+
+
+def infer_course_name(path: Path | str, download_root: Path | None = None) -> str:
+    """
+    Single source of truth for deriving course name from a local path or relative POSIX path
+    (used for --dir, DOWNLOAD_DIR, state.json, and rclone lsf).
+
+    - Relative path (e.g. from state.json / rclone) or path inside `download_root`:
+      <Semester N>/<Course>/.../<file> -> <Course>
+      <Course>/.../<file>              -> <Course> (first segment under root)
+      <file> (flat folder)             -> "General"
+    - Absolute path outside `download_root` (or when `download_root` is None):
+      immediate parent folder, stepping above standard Moodle category folders (e.g. Cwiczenia/Lectures).
+    """
+    p = Path(path)
+    if not p.is_absolute():
+        parts = tuple(part for part in p.parts if part and part != ".")
+        return _course_from_relative_parts(parts)
+
+    resolved = p.resolve()
     if download_root is not None:
         try:
-            rel = resolved.relative_to(download_root.resolve()).as_posix()
-            return files_mod.course_of_path(rel)
+            rel = resolved.relative_to(download_root.resolve())
+            return _course_from_relative_parts(rel.parts)
         except ValueError:
             pass
-    parts = [p for p in resolved.parts if p and p != resolved.anchor]
-    if len(parts) >= 3:
-        return parts[-3]
-    if len(parts) >= 2:
-        return parts[-2]
+
+    dirs = [part for part in resolved.parent.parts if part and part != resolved.anchor]
+    if len(dirs) >= 2 and normalize_for_matching(dirs[-1]) in CATEGORY_DIRS:
+        return dirs[-2]
+    if dirs:
+        return dirs[-1]
     return "General"
 
 
