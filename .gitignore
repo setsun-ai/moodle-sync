@@ -6,6 +6,8 @@ google_token.json
 # --- personal data ---
 state.json
 state.json.*
+ai_state.db
+ai_state.db-*
 courses.json
 przedmioty.json
 downloads/

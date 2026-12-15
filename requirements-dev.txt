@@ -1,3 +1,6 @@
 -r requirements.txt
 pytest>=8
 ruff>=0.6
+pypdf>=4
+python-pptx>=0.6
+openpyxl>=3.1

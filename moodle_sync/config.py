@@ -16,12 +16,12 @@ from dotenv import load_dotenv
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 DATA_PATHS = ("DATA_DIR", "ENV_FILE", "STATE_FILE", "LOCK_FILE", "LOG_DIR", "CLIENT_SECRET_FILE", "GOOGLE_TOKEN_FILE",
-              "COURSES_FILES")
+              "COURSES_FILES", "AI_DB_FILE")
 
 
 def use_data_dir(path) -> None:
     """Point every data file at `path` (sites.use switches the bot to another site's folder for a moment)."""
-    global DATA_DIR, ENV_FILE, STATE_FILE, LOCK_FILE, LOG_DIR, CLIENT_SECRET_FILE, GOOGLE_TOKEN_FILE, COURSES_FILES
+    global DATA_DIR, ENV_FILE, STATE_FILE, LOCK_FILE, LOG_DIR, CLIENT_SECRET_FILE, GOOGLE_TOKEN_FILE, COURSES_FILES, AI_DB_FILE
     DATA_DIR = Path(path).resolve()
     ENV_FILE = DATA_DIR / ".env"
     STATE_FILE = DATA_DIR / "state.json"
@@ -31,6 +31,7 @@ def use_data_dir(path) -> None:
     GOOGLE_TOKEN_FILE = DATA_DIR / "google_token.json"
     # courses.json (przedmioty.json is the legacy name from the first version)
     COURSES_FILES = [DATA_DIR / "courses.json", DATA_DIR / "przedmioty.json"]
+    AI_DB_FILE = DATA_DIR / "ai_state.db"
 
 
 # Where user data lives (.env, state.json, tokens, downloads). Defaults to the

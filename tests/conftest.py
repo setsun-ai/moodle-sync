@@ -19,6 +19,8 @@ SENSITIVE_OR_STATEFUL = [
     "STUDY_PLAN_URL", "STUDY_START", "SEMESTER_FOLDERS", "SYLLABUS", "STUDY_CATALOG",
     "MOODLE_ACTIONS", "MOODLE_PRIVATE_TOKEN", "STUDENT_ID", "SUBMISSION_NAME",
     "NOTIFY_FILES", "NOTIFY_DEADLINES", "NOTIFY_REMINDERS", "NOTIFY_LABEL", "QUIET_HOURS", "REMIND_HOURS", "NOTIFY_ANNOUNCEMENTS", "NOTIFY_GRADES", "NOTIFY_ERRORS", "NOTIFY_SUMMARY",
+    "AI_ENABLED", "AI_COURSE_WHITELIST", "AI_COURSE_BLACKLIST", "AI_BUDGET_USD", "AI_MAX_PAGES", "AI_MAX_CHARS",
+    "AI_LOW_TEXT_THRESHOLD", "AI_MODEL_LIGHT", "AI_MODEL_STRONG", "AI_NOTES_DIR", "ANTHROPIC_API_KEY",
 ]
 
 
@@ -35,6 +37,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "GOOGLE_TOKEN_FILE", tmp_path / "google_token.json")
     monkeypatch.setattr(config, "CLIENT_SECRET_FILE", tmp_path / "client_secret.json")
     monkeypatch.setattr(config, "COURSES_FILES", [tmp_path / "courses.json", tmp_path / "przedmioty.json"])
+    monkeypatch.setattr(config, "AI_DB_FILE", tmp_path / "ai_state.db")
     return tmp_path
 
 

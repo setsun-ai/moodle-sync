@@ -15,7 +15,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+ai = ["pypdf>=4", "python-pptx>=0.6", "openpyxl>=3.1"]
+dev = ["pytest>=8", "ruff>=0.6", "pypdf>=4", "python-pptx>=0.6", "openpyxl>=3.1"]
 
 [project.scripts]
 moodle-sync = "moodle_sync.__main__:main"
@@ -28,7 +29,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["moodle_sync"]
+packages = ["moodle_sync", "moodle_sync.ai"]
 
 [tool.ruff]
 line-length = 120
