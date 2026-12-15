@@ -2,6 +2,14 @@
 
 🇬🇧 [English](CHANGELOG.md)
 
+## 1.14.0 (2026-12)
+
+- 🧠 **Opcjonalny asystent AI do materiałów ze studiów (Claude API + zatwierdzanie na Telegramie), domyślnie wyłączony (`AI_ENABLED=0`):** analizuje wyłącznie nowo pobrane pliki dopiero po jawnym kliknięciu w Telegramie, nigdy nie modyfikuje oryginałów i zapisuje opracowania w `<kurs>/ai-notes/*.ai.md`.
+- **Darmowy lokalny Etap 0:** deduplikacja po SHA-256 w `ai_state.db` (z kopią zapasową i `restore` obok `state.json`), auto-skip sylabusów/archiwów/mediów/DOCX/samodzielnych tabel/plików roboczych, lokalne ekstraktory (PDF, PPTX, IPYNB z wycięciem ciężkich obrazków base64, PY oraz metryczka sąsiednich plików CSV/TSV/XLSX), ostrzeżenie o skanie, bezpiecznik rozmiaru (`AI_MAX_PAGES`, `AI_MAX_CHARS`) oraz estymacja tokenów i kosztu (Haiku vs Sonnet).
+- **5 trybów w zwięzłym stylu „light transparent”:** Notatki, Workflow projektu/labów (z dwustopniowym Spisem opcji przy wielu tematach), Rozwiązania zadań (dzielone na paczki powyżej 8 zadań), Ćwiczenia z angielskiego (z twardą regułą braku źródła) oraz Mapa notebooka/kodu.
+- **Menu bota `/menu` → 🧠 AI i kontrola HITL:** podmenu edytowane w miejscu z przełącznikiem WŁ/WYŁ, licznikiem budżetu USD (`AI_BUDGET_USD`), ostrzeżeniem o braku `ANTHROPIC_API_KEY`, ekranem kursów z numerowaną listą pełnych nazw i akcjami zbiorczymi (*Wszystkie*, *Ten semestr*, *Odznacz*), kartami propozycji z wyborem modelu (Haiku/Sonnet), doprecyzowaniem przez Reply (np. `tylko strony 12-25`), zwrotem TL;DR + załącznika `.ai.md` oraz pełnym wsparciem `KEEP_LOCAL=0` (tymczasowy cache w SQLite + fallback `rclone copyto` + natychmiastowy upload na Drive).
+- **CLI i `--dry-run`:** `python -m moodle_sync ai <status|on|off|scan|poll>`, `ai scan --dry-run [--dir ŚCIEŻKA]` (działa także przy pustym `DOWNLOAD_DIR` przez `state.json` / `rclone lsf`) oraz flagi `run --ai` / `run --no-ai`.
+
 ## 1.13.3 (2026-11)
 
 - **Kafelki mieszczą się na telefonie.** „⚙️ Ustawienia” w rzędzie po trzy w /menu wyglądało jak „U…ienia”. Tuż przed wysłaniem wiadomości rząd przycisków, który się nie mieści, dzieli się teraz na kilka rzędów (ta sama kolejność, nic nie znika), a pojedynczy za długi przycisk (długa nazwa kursu) jest skracany w środku – początek i koniec zostają. Jedna reguła dla każdego menu i powiadomienia: 42 znaki na rząd, emoji liczone podwójnie.

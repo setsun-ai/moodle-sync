@@ -2,6 +2,14 @@
 
 🇵🇱 [Po polsku](CHANGELOG.pl.md)
 
+## 1.14.0 (2026-12)
+
+- 🧠 **Optional AI study assistant (Claude API + Telegram Human-in-the-Loop), off by default (`AI_ENABLED=0`):** analyses newly downloaded study materials only after your explicit tap on Telegram, never modifies original files, and writes results to `<course>/ai-notes/*.ai.md`.
+- **Zero-cost local Stage 0 sieve:** SHA-256 deduplication in `ai_state.db` (backed up and restored with `state.json`), automatic skipping of syllabuses/archives/media/DOCX/standalone tables/drafts, local extraction (PDF, PPTX, IPYNB with base64 outputs stripped, PY, plus sibling CSV/TSV/XLSX schema previews), scan & size safety fuses (`AI_MAX_PAGES`, `AI_MAX_CHARS`), and local token/cost estimation (Haiku vs Sonnet).
+- **5 "light transparent" generation modes:** Notes, Project/Lab Workflow (plus 2-step Options table for multi-topic briefs), Problem-Set Solutions (auto-chunked for >8 tasks), English Worksheets (with strict missing-source rule), and Notebook/Code Map.
+- **Telegram `/menu` → 🧠 AI & HITL controls:** in-place submenu with ON/OFF toggle, USD budget tracker (`AI_BUDGET_USD`), missing `ANTHROPIC_API_KEY` warning, per-course filter screen with numbered full names + bulk actions (*All*, *This term*, *Clear all*), proposal cards with model switcher (Haiku/Sonnet), Reply refinement (e.g. page ranges `pages 12-25`), TL;DR + `.ai.md` document attachment, and full `KEEP_LOCAL=0` support (temporary SQLite text cache + `rclone copyto` fallback + immediate cloud upload).
+- **CLI & dry-run:** `python -m moodle_sync ai <status|on|off|scan|poll>`, `ai scan --dry-run [--dir PATH]` (works even with empty `DOWNLOAD_DIR` via `state.json` / `rclone lsf`), and `run --ai` / `run --no-ai`.
+
 ## 1.13.3 (2026-11)
 
 - **Tiles fit on a phone.** "⚙️ Settings" (in Polish "⚙️ Ustawienia") showed as "U…ienia" in the row of three in /menu. Just before a message goes out, a row of buttons that doesn't fit is now split into more rows (same order, nothing disappears), and a single button that is still too long (a long course name) is shortened in the middle, so the start and the end stay visible. One rule for every menu and notification: 42 characters per row, emoji count as two.
