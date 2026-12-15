@@ -240,6 +240,14 @@ def show_ai_courses(chat: str, message_id: int) -> None:
     edit(chat, message_id, text, rows)
 
 
+def show_ai_providers(chat: str, message_id: int) -> None:
+    """Interactive AI provider preset selector (edits the same message)."""
+    from .ai import telegram as ai_tg
+
+    text, rows = ai_tg.build_providers_screen()
+    edit(chat, message_id, text, rows)
+
+
 def handle_ai_menu_callback(chat: str, message_id: int, rest: str) -> None:
     """Handle `aim:*` navigation and toggles inside the AI submenu."""
     from .ai import config as ai_config
@@ -249,6 +257,15 @@ def handle_ai_menu_callback(chat: str, message_id: int, rest: str) -> None:
     elif rest == "tog":
         ai_config.set_enabled(not ai_config.is_enabled())
         show_ai_menu(chat, message_id)
+    elif rest == "prv":
+        show_ai_providers(chat, message_id)
+    elif rest.startswith("ps:"):
+        provider_name = rest.partition(":")[2]
+        if provider_name in ai_config.PROVIDERS:
+            ai_config.set_provider(provider_name)
+            show_ai_menu(chat, message_id)
+        else:
+            edit(chat, message_id, t("ui_expired"))
     elif rest == "crs":
         show_ai_courses(chat, message_id)
     elif rest in ("call", "crst"):

@@ -134,9 +134,20 @@ def _dry_run_scan(target_arg: str) -> int:
 def _cmd_status() -> int:
     from . import config as ai_config, db as ai_db
 
-    summary = ai_db.AIDatabase().usage_summary()
+    spec = ai_config.provider_spec()
+    policy = ai_config.budget_policy(spec.name)
+    summary = ai_db.AIDatabase().usage_summary(provider=spec.name)
     print(f"AI enabled: {'ON' if is_enabled() else 'OFF'}")
-    print(f"Budget: ${summary['spent_usd']:.4f} / ${ai_config.budget_usd():.2f}")
+    print(f"Provider: {spec.label} ({spec.name}) | fast={ai_config.model_light(spec.name)}, strong={ai_config.model_strong(spec.name)}")
+    if policy.mode == "local":
+        print("Budget: local / free (unlimited)")
+    elif policy.mode == "free_tier":
+        daily_str = f"{summary['daily_calls']} / {policy.daily_limit}" if policy.daily_limit > 0 else str(summary["daily_calls"])
+        print(f"Budget: free tier | today: {daily_str}")
+    elif policy.mode == "usd_unlimited":
+        print(f"Budget: ${summary['spent_usd']:.4f} spent (unlimited)")
+    else:
+        print(f"Budget: ${summary['spent_usd']:.4f} / ${policy.budget_usd:.2f}")
     print(f"API calls: {summary['calls']} ({summary['input_tokens']} in / {summary['output_tokens']} out)")
     print(f"Jobs by status: {summary['jobs_by_status']}")
     return 0

@@ -151,19 +151,35 @@ MESSAGES: dict[str, dict[str, str]] = {
     "ui_hub_ai": {"pl": "🧠 AI", "en": "🧠 AI"},
     # --- AI submenu & HITL cards ---
     "ui_ai_title": {"pl": "🧠 <b>Asystent AI</b>", "en": "🧠 <b>AI Assistant</b>"},
+    "ui_ai_provider": {"pl": "🔌 Dostawca: <b>{provider}</b>", "en": "🔌 Provider: <b>{provider}</b>"},
+    "ui_ai_models": {
+        "pl": "⚡ Szybki: <code>{fast}</code> · 🧠 Dokładny: <code>{strong}</code>",
+        "en": "⚡ Fast: <code>{fast}</code> · 🧠 Strong: <code>{strong}</code>",
+    },
     "ui_ai_status_on": {"pl": "Status: <b>✅ Włączony</b>", "en": "Status: <b>✅ On</b>"},
     "ui_ai_status_off": {"pl": "Status: <b>⏸ Wyłączony</b>", "en": "Status: <b>⏸ Off</b>"},
     "ui_ai_no_key": {
-        "pl": "⚠️ <b>Brak klucza ANTHROPIC_API_KEY</b> — karty nie wywołają API, dopóki nie dodasz go do .env.",
-        "en": "⚠️ <b>ANTHROPIC_API_KEY is missing</b> — cards won't call the API until you add it to .env.",
+        "pl": "⚠️ <b>Brak klucza {env_key}</b> — dopisz <code>{env_key}=...</code> w .env, zanim zatwierdzisz kartę.",
+        "en": "⚠️ <b>{env_key} is missing</b> — add <code>{env_key}=...</code> to .env before approving a card.",
     },
+    "ui_ai_mode_local": {
+        "pl": "🏠 Tryb: lokalny · darmowy (bez limitu)",
+        "en": "🏠 Mode: local · free (unlimited)",
+    },
+    "ui_ai_mode_free": {"pl": "🆓 Tryb: darmowy tier", "en": "🆓 Mode: free tier"},
+    "ui_ai_daily_capped": {"pl": "📊 Dziś: <b>{used} / {limit}</b>", "en": "📊 Today: <b>{used} / {limit}</b>"},
+    "ui_ai_daily_open": {"pl": "📊 Dziś: <b>{used}</b>", "en": "📊 Today: <b>{used}</b>"},
     "ui_ai_budget": {
         "pl": "💵 Budżet: <b>${spent:.4f}</b> / ${budget:.2f} (zostało ~${remaining:.4f})",
         "en": "💵 Budget: <b>${spent:.4f}</b> / ${budget:.2f} (${remaining:.4f} left)",
     },
+    "ui_ai_budget_unlimited": {
+        "pl": "💵 Wydano: <b>${spent:.4f}</b> (bez limitu)",
+        "en": "💵 Spent: <b>${spent:.4f}</b> (unlimited)",
+    },
     "ui_ai_calls": {
-        "pl": "📊 Wywołania API: {calls} ({in_tok:,} in / {out_tok:,} out)",
-        "en": "📊 API calls: {calls} ({in_tok:,} in / {out_tok:,} out)",
+        "pl": "📈 Wywołania ({provider}): {calls} ({in_tok:,} in / {out_tok:,} out)",
+        "en": "📈 Calls ({provider}): {calls} ({in_tok:,} in / {out_tok:,} out)",
     },
     "ui_ai_jobs": {
         "pl": "📄 Karty: oczekujące {pending} · gotowe {done} · pominięte {skipped}",
@@ -175,7 +191,12 @@ MESSAGES: dict[str, dict[str, str]] = {
     "ui_ai_filter_bl": {"pl": "🚫 Wykluczone kursy: {courses}", "en": "🚫 Excluded courses: {courses}"},
     "ui_ai_btn_on": {"pl": "✅ AI: Wł.", "en": "✅ AI: On"},
     "ui_ai_btn_off": {"pl": "⏸ AI: Wył.", "en": "⏸ AI: Off"},
+    "ui_ai_btn_provider": {"pl": "🔌 Dostawca ▸", "en": "🔌 Provider ▸"},
     "ui_ai_btn_courses": {"pl": "📘 Kursy AI ▸", "en": "📘 Courses ▸"},
+    "ui_ai_providers_title": {
+        "pl": "🔌 <b>Dostawca AI</b>\nWybierz aktywnego dostawcę (zapisze <code>AI_PROVIDER</code> w .env).\n<i>✅ aktywny · 🔑 klucz w .env · ⚪ brak klucza · 🏠 lokalny</i>",
+        "en": "🔌 <b>AI Provider</b>\nPick the active provider (saves <code>AI_PROVIDER</code> to .env).\n<i>✅ active · 🔑 key in .env · ⚪ no key · 🏠 local</i>",
+    },
     "ui_ai_courses_title": {
         "pl": "📘 <b>Kursy dla AI</b>\nKliknij numer, aby włączyć ✅ lub wyłączyć 🔕 kurs.",
         "en": "📘 <b>AI Courses</b>\nTap a number to include ✅ or exclude 🔕 a course.",
@@ -227,9 +248,25 @@ MESSAGES: dict[str, dict[str, str]] = {
         "pl": "🏷 Typ: <b>{mode}</b> · Stron/sekcji: <b>{pages}</b> · ~<b>{tokens:,}</b> tok.",
         "en": "🏷 Type: <b>{mode}</b> · Pages/sections: <b>{pages}</b> · ~<b>{tokens:,}</b> tok.",
     },
+    "ai_card_model": {
+        "pl": "🔌 {provider} · model: <code>{model}</code>",
+        "en": "🔌 {provider} · model: <code>{model}</code>",
+    },
+    "ai_card_local": {
+        "pl": "🏠 Lokalnie · ~{tok_k} tok. (<code>{model}</code>)",
+        "en": "🏠 Local · ~{tok_k} tok. (<code>{model}</code>)",
+    },
+    "ai_card_free": {
+        "pl": "🆓 Darmowy · ~{tok_k} tok. (<code>{model}</code>)",
+        "en": "🆓 Free · ~{tok_k} tok. (<code>{model}</code>)",
+    },
     "ai_card_cost": {
-        "pl": "💵 Szac. koszt: Haiku ~${light:.4f}{light_mark} | Sonnet ~${strong:.4f}{strong_mark}",
-        "en": "💵 Est. cost: Haiku ~${light:.4f}{light_mark} | Sonnet ~${strong:.4f}{strong_mark}",
+        "pl": "💵 Szac. koszt: ⚡ {light}{light_mark} | 🧠 {strong}{strong_mark}",
+        "en": "💵 Est. cost: ⚡ {light}{light_mark} | 🧠 {strong}{strong_mark}",
+    },
+    "ai_card_cost_unknown": {
+        "pl": "💵 Model: <code>{model}</code> · ~{tok_k} tok. (koszt nieznany)",
+        "en": "💵 Model: <code>{model}</code> · ~{tok_k} tok. (cost unknown)",
     },
     "ai_card_range": {"pl": "📌 Zakres stron: <code>{range}</code>", "en": "📌 Page range: <code>{range}</code>"},
     "ai_card_instr": {"pl": "💬 Doprecyzowanie: <i>{text}</i>", "en": "💬 Instruction: <i>{text}</i>"},
@@ -243,11 +280,23 @@ MESSAGES: dict[str, dict[str, str]] = {
     "ai_btn_options": {"pl": "📋 Spis opcji", "en": "📋 Options"},
     "ai_btn_english": {"pl": "🇬🇧 Ćwiczenia", "en": "🇬🇧 Exercises"},
     "ai_btn_notebook": {"pl": "📓 Mapa kodu", "en": "📓 Notebook map"},
+    "ai_btn_fast": {"pl": "⚡ Szybki", "en": "⚡ Fast"},
+    "ai_btn_fast_active": {"pl": "✓ Szybki", "en": "✓ Fast"},
+    "ai_btn_strong": {"pl": "🧠 Dokładny", "en": "🧠 Strong"},
+    "ai_btn_strong_active": {"pl": "✓ Dokładny", "en": "✓ Strong"},
     "ai_btn_skip": {"pl": "⏭ Pomiń", "en": "⏭ Skip"},
     "ai_btn_full_workflow": {"pl": "🧭 Pełny Workflow", "en": "🧭 Full Workflow"},
     "ai_res_already": {
         "pl": "ℹ️ To zadanie ({name}) zostało już przetworzone lub trwa.",
         "en": "ℹ️ This job ({name}) has already been processed or is running.",
+    },
+    "ai_res_rate_limit": {
+        "pl": "⏳ Limit zapytań dostawcy — spróbuj później lub zmień dostawcę (<b>{name}</b>).",
+        "en": "⏳ Provider rate limit reached — try again later or switch provider (<b>{name}</b>).",
+    },
+    "ai_res_daily_limit": {
+        "pl": "⏳ Osiągnięto dzienny limit wywołań ({used} / {limit}) dla <b>{provider}</b>. Zmień dostawcę lub spróbuj jutro.",
+        "en": "⏳ Daily call limit reached ({used} / {limit}) for <b>{provider}</b>. Switch provider or try tomorrow.",
     },
     "ai_res_budget": {
         "pl": "💸 <b>Przekroczono limit budżetu AI!</b>\nWydano: <b>${spent:.4f}</b> / ${budget:.2f}.\nWywołanie dla <b>{name}</b> zostało zatrzymane.",
@@ -257,6 +306,22 @@ MESSAGES: dict[str, dict[str, str]] = {
     "ai_res_cost": {
         "pl": "💵 Koszt: ~${cost:.4f} ({in_tok:,} in / {out_tok:,} out) · Budżet: ${spent:.4f}/${budget:.2f} (zostało ${remaining:.4f})",
         "en": "💵 Cost: ~${cost:.4f} ({in_tok:,} in / {out_tok:,} out) · Budget: ${spent:.4f}/${budget:.2f} (${remaining:.4f} left)",
+    },
+    "ai_res_cost_unlimited": {
+        "pl": "💵 Koszt: ~${cost:.4f} ({in_tok:,} in / {out_tok:,} out) · Wydano: ${spent:.4f} (bez limitu)",
+        "en": "💵 Cost: ~${cost:.4f} ({in_tok:,} in / {out_tok:,} out) · Spent: ${spent:.4f} (unlimited)",
+    },
+    "ai_res_cost_local": {
+        "pl": "🏠 Lokalnie · {in_tok:,} in / {out_tok:,} out ($0.00)",
+        "en": "🏠 Local · {in_tok:,} in / {out_tok:,} out ($0.00)",
+    },
+    "ai_res_cost_free": {
+        "pl": "🆓 Darmowy tier · {in_tok:,} in / {out_tok:,} out",
+        "en": "🆓 Free tier · {in_tok:,} in / {out_tok:,} out",
+    },
+    "ai_res_cost_unknown": {
+        "pl": "💵 Tokeny: {in_tok:,} in / {out_tok:,} out (koszt nieznany)",
+        "en": "💵 Tokens: {in_tok:,} in / {out_tok:,} out (cost unknown)",
     },
     "ai_res_options_hint": {
         "pl": "<i>Odpowiedz (Reply) numerem tematu, a potem kliknij Pełny Workflow.</i>",

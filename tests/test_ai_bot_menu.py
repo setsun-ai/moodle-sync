@@ -316,3 +316,108 @@ class TestSafeStartupAndOptionalDeps:
         assert "Fallback Slide" in pptx_doc.text and "data.csv" in pptx_doc.tabular_context
         pdf_doc = extractors.extract_document(dummy_pdf, include_tabular=False)
         assert "Page 1 via pdftotext" in pdf_doc.text
+
+
+class TestMultiProviderTelegramUX:
+    def test_provider_switcher_updates_env_shows_key_hints_and_provider_budget_modes(self, bot, monkeypatch):
+        monkeypatch.setenv("LANGUAGE", "pl")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-1")
+        monkeypatch.setenv("AI_BUDGET_USD", "3.72")
+
+        # 1) Open AI submenu -> Anthropic active with $3.72 budget
+        click("h:ai")
+        text, rows = bot["edits"][-1]
+        assert "Anthropic" in text and "claude-haiku-4-5" in text and "$3.72" in text
+        cbs = [data for row in rows for _, data in row]
+        assert "aim:prv" in cbs
+
+        # 2) Open provider picker -> Anthropic active (✅), Ollama local (🏠), Gemini missing key (⚪)
+        click("aim:prv")
+        _, prov_rows = bot["edits"][-1]
+        flat = {cb: lbl for row in prov_rows for lbl, cb in row}
+        assert flat["aim:ps:anthropic"].startswith("✅")
+        assert flat["aim:ps:ollama"].startswith("🏠")
+        assert flat["aim:ps:gemini"].startswith("⚪")
+        assert "aim:home" in flat
+
+        # 3) Switch to Gemini (no GEMINI_API_KEY yet) -> warns with exact var name, shows free tier & daily counter
+        click("aim:ps:gemini")
+        assert ai_config.active_provider() == "gemini"
+        assert "AI_PROVIDER=gemini" in config.ENV_FILE.read_text(encoding="utf-8")
+        text_gem, _ = bot["edits"][-1]
+        assert "Gemini" in text_gem
+        assert "GEMINI_API_KEY" in text_gem
+        assert "darmowy tier" in text_gem.lower()
+        assert "Dziś:" in text_gem
+
+        # Set AI_DAILY_LIMIT=50 -> shows "Dziś: 0 / 50"
+        monkeypatch.setenv("AI_DAILY_LIMIT", "50")
+        click("aim:home")
+        assert "0 / 50" in bot["edits"][-1][0]
+
+        # 4) Switch to Ollama -> NO missing key warning, shows local/free mode
+        click("aim:ps:ollama")
+        text_ol = bot["edits"][-1][0]
+        assert "Ollama" in text_ol
+        assert "API_KEY" not in text_ol
+        assert "lokalny" in text_ol.lower()
+
+        # 5) Switch to OpenAI with budget=0 -> shows "(bez limitu)"
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-oa-1")
+        monkeypatch.setenv("OPENAI_BUDGET_USD", "0")
+        click("aim:ps:openai")
+        text_oa = bot["edits"][-1][0]
+        assert "OpenAI" in text_oa and "bez limitu" in text_oa.lower()
+        assert "OPENAI_API_KEY" not in text_oa
+
+    def test_proposal_cards_use_fast_strong_buttons_provider_display_and_legacy_callbacks(self, tmp_path, monkeypatch):
+        database = ai_db.AIDatabase(tmp_path / "ai.db")
+        job, _ = database.upsert_discovered(
+            sha256="mp1", source_path="/tmp/lec.pdf", course_name="ML", filename="lec.pdf",
+            status=ai_db.JobStatus.PROPOSED, detected_mode="notes", selected_model="light",
+            page_count=5, char_count=2000, est_input_tokens=600, est_cost_light=0.002, est_cost_strong=0.008,
+        )
+
+        # PL & EN universal Fast/Strong buttons (no hardcoded Haiku/Sonnet)
+        for lang, fast_lbl, strong_lbl in (("pl", "Szybki", "Dokładny"), ("en", "Fast", "Strong")):
+            monkeypatch.setenv("LANGUAGE", lang)
+            btns = ai_tg.proposal_buttons(job)
+            labels = [lbl for row in btns for lbl, _ in row]
+            assert any(fast_lbl in lbl for lbl in labels)
+            assert any(strong_lbl in lbl for lbl in labels)
+            assert not any("Haiku" in lbl or "Sonnet" in lbl for lbl in labels)
+            # Zero "..." truncation on phone
+            kb = notify.keyboard(btns)
+            for row in kb["inline_keyboard"]:
+                for btn in row:
+                    assert "…" not in btn["text"]
+                    assert notify.fits(btn["text"], len(row))
+
+        # Provider-specific card body display: Ollama local, Gemini free tier, unknown custom model
+        monkeypatch.setenv("LANGUAGE", "pl")
+        monkeypatch.setenv("AI_PROVIDER", "ollama")
+        assert "Lokalnie" in ai_tg.format_proposal_card(job)
+
+        monkeypatch.setenv("AI_PROVIDER", "gemini")
+        assert "Darmowy" in ai_tg.format_proposal_card(job)
+
+        monkeypatch.setenv("AI_PROVIDER", "custom")
+        monkeypatch.setenv("CUSTOM_FAST_MODEL", "my-mystery-llm-7b")
+        assert "koszt nieznany" in ai_tg.format_proposal_card(job).lower()
+
+        # Legacy callback compatibility: old cards sending ai:sonnet:<id> or ai:haiku:<id> still switch model cleanly
+        monkeypatch.setattr(ai_tg, "_tg_post", lambda *a, **k: {})
+        ai_tg.handle_callback({"id": "l1", "data": f"ai:sonnet:{job.id}", "message": {"message_id": 1}}, "42", db=database)
+        assert database.get_job(job.id).selected_model == "strong"
+        ai_tg.handle_callback({"id": "l2", "data": f"ai:haiku:{job.id}", "message": {"message_id": 1}}, "42", db=database)
+        assert database.get_job(job.id).selected_model == "light"
+
+    def test_provider_picker_buttons_fit_on_phone_in_pl_and_en(self, monkeypatch):
+        for lang in ("pl", "en"):
+            monkeypatch.setenv("LANGUAGE", lang)
+            _, rows = ai_tg.build_providers_screen()
+            kb = notify.keyboard(rows)
+            for row in kb["inline_keyboard"]:
+                for btn in row:
+                    assert "…" not in btn["text"], (lang, btn)
+                    assert notify.fits(btn["text"], len(row)), (lang, btn, len(row))

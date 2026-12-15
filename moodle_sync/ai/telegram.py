@@ -89,33 +89,81 @@ def _filter_summary_lines() -> list[str]:
     return lines or [t("ui_ai_filter_all")]
 
 
+def _budget_menu_lines(policy: ai_config.BudgetPolicy, summary: dict) -> list[str]:
+    spent = summary["spent_usd"]
+    daily = summary["daily_calls"]
+    lines: list[str] = []
+    if policy.mode == "local":
+        lines.append(t("ui_ai_mode_local"))
+    elif policy.mode == "free_tier":
+        lines.append(t("ui_ai_mode_free"))
+        lines.append(
+            t("ui_ai_daily_capped", used=daily, limit=policy.daily_limit)
+            if policy.daily_limit > 0
+            else t("ui_ai_daily_open", used=daily)
+        )
+    elif policy.mode == "usd_unlimited":
+        lines.append(t("ui_ai_budget_unlimited", spent=spent))
+        if policy.daily_limit > 0:
+            lines.append(t("ui_ai_daily_capped", used=daily, limit=policy.daily_limit))
+    else:
+        budget = policy.budget_usd or 0.0
+        lines.append(t("ui_ai_budget", spent=spent, budget=budget, remaining=max(0.0, budget - spent)))
+        if policy.daily_limit > 0:
+            lines.append(t("ui_ai_daily_capped", used=daily, limit=policy.daily_limit))
+    return lines
+
+
 def build_menu_screen(db: ai_db.AIDatabase | None = None) -> tuple[str, list[list[tuple[str, str]]]]:
     """Build (HTML text, inline rows) for the interactive AI submenu screen."""
     database = db or ai_db.AIDatabase()
     enabled = ai_config.is_enabled()
-    summary = database.usage_summary()
-    spent = summary["spent_usd"]
-    budget = ai_config.budget_usd()
-    remaining = max(0.0, budget - spent)
+    spec = ai_config.provider_spec()
+    policy = ai_config.budget_policy(spec.name)
+    summary = database.usage_summary(provider=spec.name)
     counts = summary["jobs_by_status"]
 
     lines = [
         t("ui_ai_title"),
         t("ui_ai_status_on" if enabled else "ui_ai_status_off"),
+        t("ui_ai_provider", provider=_esc(spec.label)),
+        t("ui_ai_models", fast=_esc(ai_config.model_light(spec.name)), strong=_esc(ai_config.model_strong(spec.name))),
     ]
-    if not ai_config.api_key():
-        lines.append(t("ui_ai_no_key"))
+    if missing_env := ai_config.missing_key_env(spec.name):
+        lines.append(t("ui_ai_no_key", env_key=_esc(missing_env)))
+    lines.extend(_budget_menu_lines(policy, summary))
     lines.extend([
-        t("ui_ai_budget", spent=spent, budget=budget, remaining=remaining),
-        t("ui_ai_calls", calls=summary["calls"], in_tok=summary["input_tokens"], out_tok=summary["output_tokens"]),
+        t("ui_ai_calls", provider=_esc(spec.label), calls=summary["calls"],
+          in_tok=summary["input_tokens"], out_tok=summary["output_tokens"]),
         t("ui_ai_jobs", pending=counts.get("proposed", 0), done=counts.get("done", 0), skipped=counts.get("skipped", 0)),
         *_filter_summary_lines(),
     ])
     rows: list[list[tuple[str, str]]] = [
-        [(t("ui_ai_btn_on" if enabled else "ui_ai_btn_off"), "aim:tog"), (t("ui_ai_btn_courses"), "aim:crs")],
-        [(t("ui_hub_back"), "h")],
+        [(t("ui_ai_btn_on" if enabled else "ui_ai_btn_off"), "aim:tog"), (t("ui_ai_btn_provider"), "aim:prv")],
+        [(t("ui_ai_btn_courses"), "aim:crs"), (t("ui_hub_back"), "h")],
     ]
     return "\n".join(lines), rows
+
+
+def _provider_icon(name: str, active: str) -> str:
+    if name == active:
+        return "✅"
+    spec = ai_config.PROVIDERS[name]
+    if not spec.requires_key:
+        return "🏠"
+    return "🔑" if ai_config.api_key(name) else "⚪"
+
+
+def build_providers_screen() -> tuple[str, list[list[tuple[str, str]]]]:
+    """Build (HTML text, inline rows) for switching AI_PROVIDER in .env."""
+    active = ai_config.active_provider()
+    tiles = [
+        (f"{_provider_icon(name, active)} {ai_config.PROVIDERS[name].label}", f"aim:ps:{name}")
+        for name in ai_config.PROVIDER_ORDER
+    ]
+    rows = [tiles[i : i + 2] for i in range(0, len(tiles), 2)]
+    rows.append([(t("ui_back"), "aim:home")])
+    return t("ui_ai_providers_title"), rows
 
 
 def build_courses_screen(course_names: list[str]) -> tuple[str, list[list[tuple[str, str]]]]:
@@ -185,16 +233,55 @@ def format_batch_summary(result: service.IngestResult) -> str:
     return "\n".join(lines)
 
 
+def _fmt_tok_k(tokens: int) -> str:
+    return f"{tokens / 1000:.1f}k" if tokens >= 1000 else str(tokens)
+
+
+def _card_cost_lines(job: ai_db.JobRecord) -> list[str]:
+    spec = ai_config.provider_spec()
+    policy = ai_config.budget_policy(spec.name)
+    tier = ai_config.normalize_tier(job.selected_model)
+    active_model = ai_config.model_for_tier(tier, spec.name)
+    tok_k = _fmt_tok_k(job.est_input_tokens)
+
+    if policy.mode == "local":
+        return [t("ai_card_local", tok_k=tok_k, model=_esc(active_model))]
+    if policy.mode == "free_tier":
+        return [t("ai_card_free", tok_k=tok_k, model=_esc(active_model))]
+
+    est_out = classifier.ESTIMATED_OUTPUT_TOKENS.get(
+        classifier.AnalysisMode(job.detected_mode), 1200,
+    ) if job.detected_mode in {m.value for m in classifier.AnalysisMode} else 1200
+    fast_cost = classifier.estimate_cost_usd_optional(
+        job.est_input_tokens, est_out, ai_config.model_light(spec.name), provider_name=spec.name,
+    )
+    strong_cost = classifier.estimate_cost_usd_optional(
+        job.est_input_tokens, est_out, ai_config.model_strong(spec.name), provider_name=spec.name,
+    )
+    active_cost = strong_cost if tier == "strong" else fast_cost
+    if active_cost is None or (fast_cost is None and strong_cost is None):
+        return [
+            t("ai_card_model", provider=_esc(spec.label), model=_esc(active_model)),
+            t("ai_card_cost_unknown", model=_esc(active_model), tok_k=tok_k),
+        ]
+    light_mark = " ✓" if tier == "light" else ""
+    strong_mark = " ✓" if tier == "strong" else ""
+    fast_str = f"~${fast_cost:.4f}" if fast_cost is not None else "?"
+    strong_str = f"~${strong_cost:.4f}" if strong_cost is not None else "?"
+    return [
+        t("ai_card_model", provider=_esc(spec.label), model=_esc(active_model)),
+        t("ai_card_cost", light=fast_str, light_mark=light_mark, strong=strong_str, strong_mark=strong_mark),
+    ]
+
+
 def format_proposal_card(job: ai_db.JobRecord) -> str:
-    """Format an HTML proposal card with file metadata, token/cost estimates, and warnings."""
-    light_mark = " ✓" if job.selected_model == "light" else ""
-    strong_mark = " ✓" if job.selected_model == "strong" else ""
+    """Format an HTML proposal card with file metadata, active provider/model cost, and warnings."""
     lines = [
         t("ai_card_title", id=job.id),
         f"📄 <b>{_esc(job.filename)}</b>",
         t("ai_card_course", course=_esc(job.course_name)),
         t("ai_card_meta", mode=_esc(_mode_label(job.detected_mode)), pages=job.page_count, tokens=job.est_input_tokens),
-        t("ai_card_cost", light=job.est_cost_light, light_mark=light_mark, strong=job.est_cost_strong, strong_mark=strong_mark),
+        *_card_cost_lines(job),
     ]
     for warn in job.warnings:
         key = f"ai_warn_{warn}"
@@ -221,9 +308,10 @@ def proposal_buttons(job: ai_db.JobRecord) -> list[list[tuple[str, str]]]:
     rows.append([(t("ai_btn_notes"), f"ai:n:{jid}"), (t("ai_btn_workflow"), f"ai:w:{jid}")])
     rows.append([(t("ai_btn_solutions"), f"ai:s:{jid}"), (t("ai_btn_options"), f"ai:o:{jid}")])
 
-    light_lbl = "✓ Haiku" if job.selected_model == "light" else "⚡ Haiku"
-    strong_lbl = "✓ Sonnet" if job.selected_model == "strong" else "🧠 Sonnet"
-    rows.append([(light_lbl, f"ai:ml:{jid}"), (strong_lbl, f"ai:ms:{jid}"), (t("ai_btn_skip"), f"ai:k:{jid}")])
+    tier = ai_config.normalize_tier(job.selected_model)
+    fast_lbl = t("ai_btn_fast_active" if tier == "light" else "ai_btn_fast")
+    strong_lbl = t("ai_btn_strong_active" if tier == "strong" else "ai_btn_strong")
+    rows.append([(fast_lbl, f"ai:ml:{jid}"), (strong_lbl, f"ai:ms:{jid}"), (t("ai_btn_skip"), f"ai:k:{jid}")])
     return rows
 
 
@@ -267,11 +355,25 @@ def _send_attachment_from_temp(filename: str, content: str, caption: str, chat_i
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _format_done_cost_line(res: service.ExecutionResult) -> str:
+    policy = ai_config.budget_policy(res.provider or None)
+    if policy.mode == "local":
+        return t("ai_res_cost_local", in_tok=res.input_tokens, out_tok=res.output_tokens)
+    if policy.mode == "free_tier":
+        return t("ai_res_cost_free", in_tok=res.input_tokens, out_tok=res.output_tokens)
+    if not res.cost_known:
+        return t("ai_res_cost_unknown", in_tok=res.input_tokens, out_tok=res.output_tokens)
+    if policy.mode == "usd_unlimited":
+        return t("ai_res_cost_unlimited", cost=res.cost_usd, in_tok=res.input_tokens, out_tok=res.output_tokens, spent=res.spent_usd)
+    remaining = max(0.0, res.budget_usd - res.spent_usd)
+    return t("ai_res_cost", cost=res.cost_usd, in_tok=res.input_tokens, out_tok=res.output_tokens,
+             spent=res.spent_usd, budget=res.budget_usd, remaining=remaining)
+
+
 def _format_done_message(res: service.ExecutionResult, mode: classifier.AnalysisMode) -> tuple[str, list | None]:
     job = res.job
     filename = job.filename if job else "?"
     course = job.course_name if job else "?"
-    remaining = max(0.0, res.budget_usd - res.spent_usd)
     tldr_lines = "\n".join(f"• {_esc(b)}" for b in res.tldr) if res.tldr else "• (.ai.md)"
     lines = [
         f"✅ <b>{_esc(_mode_label(mode.value))}: {_esc(filename)}</b>",
@@ -280,8 +382,7 @@ def _format_done_message(res: service.ExecutionResult, mode: classifier.Analysis
         "<b>TL;DR:</b>",
         tldr_lines,
         "",
-        t("ai_res_cost", cost=res.cost_usd, in_tok=res.input_tokens, out_tok=res.output_tokens,
-          spent=res.spent_usd, budget=res.budget_usd, remaining=remaining),
+        _format_done_cost_line(res),
     ]
     buttons = None
     if mode == classifier.AnalysisMode.OPTIONS and job is not None:
@@ -303,6 +404,16 @@ def _send_result_to_telegram(
 
     if res.status == "already_processed":
         notify.send_telegram_html_id(t("ai_res_already", name=_esc(filename)), chat_id=chat_id)
+        return
+    if res.status == "rate_limited":
+        notify.send_telegram_html_id(t("ai_res_rate_limit", name=_esc(filename)), chat_id=chat_id)
+        return
+    if res.status == "daily_limit_blocked":
+        spec = ai_config.provider_spec(res.provider or None)
+        notify.send_telegram_html_id(
+            t("ai_res_daily_limit", used=res.daily_used, limit=res.daily_limit, provider=_esc(spec.label)),
+            chat_id=chat_id,
+        )
         return
     if res.status == "oversized":
         notify.send_telegram_html_id(f"🛑 <b>{_esc(filename)}</b>\n{_esc(res.error)}", chat_id=chat_id)
@@ -414,8 +525,9 @@ def handle_callback(
         notify.send_telegram_html_id(t("ai_res_not_found", id=job_id), chat_id=chat_id)
         return True
     message_id = (callback_query.get("message") or {}).get("message_id")
-    if action in ("ml", "ms"):
-        _switch_model_callback(database, job, "light" if action == "ml" else "strong", chat_id, message_id)
+    if action in ("ml", "ms", "fast", "strong", "haiku", "sonnet"):
+        tier = "light" if action in ("ml", "fast", "haiku") else "strong"
+        _switch_model_callback(database, job, tier, chat_id, message_id)
     elif action == "k":
         _skip_job_callback(database, job, chat_id, message_id)
     else:
