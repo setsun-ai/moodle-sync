@@ -2,6 +2,14 @@
 
 🇵🇱 [Po polsku](CHANGELOG.pl.md)
 
+## 1.15.0 (2026-12)
+
+- 🔌 **Multi-provider AI assistant (pure `requests`, zero extra SDKs):** switch freely between **Anthropic**, **Google Gemini** (`x-goog-api-key` header, never `?key=` in URLs), **OpenAI**, **OpenRouter**, **Groq**, **Ollama** (local & free, no API key needed), and any OpenAI-compatible **Custom** endpoint (`AI_BASE_URL`). Existing `.env` files with `ANTHROPIC_API_KEY` auto-detect Anthropic with zero manual changes.
+- **Telegram provider switcher & universal cards:** `/menu` → **🧠 AI** → **🔌 Provider ▸** switches `AI_PROVIDER` in place (showing `✅` active, `🔑` key configured, `⚪` missing key, `🏠` local) and names the exact missing `.env` variable when needed. Proposal cards now use phone-fitted **⚡ Fast** / **🧠 Strong** buttons (with backwards compatibility for legacy Haiku/Sonnet callbacks) and display the active model and provider mode.
+- **Provider-aware budgets, daily limits, and HTTP 429 recovery:** `ai_state.db` tracks usage per provider (migrating existing rows as `anthropic`). Supports per-provider USD caps (`ANTHROPIC_BUDGET_USD`, `OPENAI_BUDGET_USD`, `GEMINI_BUDGET_USD`, `OPENROUTER_BUDGET_USD`, `GROQ_BUDGET_USD`), optional daily call limits (`AI_DAILY_LIMIT`), free-tier mode for Gemini/Groq, local/free mode for Ollama, unknown-cost models without blocking, and safe retry on HTTP 429 without losing the card.
+- **Fix (Python 3.10/3.11):** split `ai` CLI subcommands (`status`, `on`, `off`, `scan`, `poll`) into nested subparsers so `ai scan --dry-run <path>` works identically on Python 3.10–3.14.
+- **Documentation:** added [AI assistant guide](docs/en/ai.md) ([PL](docs/pl/ai.md)) and updated `.env.example` with copy-pasteable presets.
+
 ## 1.14.0 (2026-12)
 
 - 🧠 **Optional AI study assistant (Claude API + Telegram Human-in-the-Loop), off by default (`AI_ENABLED=0`):** analyses newly downloaded study materials only after your explicit tap on Telegram, never modifies original files, and writes results to `<course>/ai-notes/*.ai.md`.

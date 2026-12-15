@@ -2,6 +2,14 @@
 
 🇬🇧 [English](CHANGELOG.md)
 
+## 1.15.0 (2026-12)
+
+- 🔌 **Asystent AI dla wielu dostawców (samo `requests`, zero dodatkowych SDK):** przełączaj między **Anthropic**, **Google Gemini** (nagłówek `x-goog-api-key`, nigdy `?key=` w URL), **OpenAI**, **OpenRouter**, **Groq**, **Ollama** (lokalnie za darmo, bez klucza API) oraz dowolnym endpointem **Custom** (`AI_BASE_URL`). Dotychczasowe `.env` z samym `ANTHROPIC_API_KEY` automatycznie wykrywa Anthropic bez ręcznych zmian.
+- **Przełącznik dostawcy w Telegramie i uniwersalne karty:** `/menu` → **🧠 AI** → **🔌 Dostawca ▸** zmienia `AI_PROVIDER` w tej samej wiadomości (`✅` aktywny, `🔑` klucz w `.env`, `⚪` brak klucza, `🏠` lokalny) i wskazuje dokładną brakującą zmienną `.env`. Karty propozycji mają uniwersalne przyciski **⚡ Szybki** / **🧠 Dokładny** (ze wsteczną kompatybilnością ze starymi callbackami Haiku/Sonnet) oraz pokazują aktywny model i tryb dostawcy.
+- **Budżety per dostawca, limity dzienne i obsługa HTTP 429:** `ai_state.db` zapisuje zużycie z podziałem na dostawcę (z migracją starszych wpisów jako `anthropic`). Dodano limity kwotowe per dostawca (`*_BUDGET_USD`), opcjonalny limit dzienny (`AI_DAILY_LIMIT`), tryb darmowego tieru dla Gemini/Groq, tryb lokalny dla Ollama, obsługę modeli spoza cennika (`koszt nieznany`) oraz bezpieczną obsługę HTTP 429 bez psucia karty.
+- **Poprawka (Python 3.10/3.11):** podkomendy `ai` (`status`, `on`, `off`, `scan`, `poll`) rozbito na zagnieżdżone subparsery, dzięki czemu `ai scan --dry-run <ścieżka>` działa identycznie w Pythonie 3.10–3.14.
+- **Dokumentacja:** dodano przewodnik [Asystent AI](docs/pl/ai.md) ([EN](docs/en/ai.md)) oraz gotowe presety w `.env.example`.
+
 ## 1.14.0 (2026-12)
 
 - 🧠 **Opcjonalny asystent AI do materiałów ze studiów (Claude API + zatwierdzanie na Telegramie), domyślnie wyłączony (`AI_ENABLED=0`):** analizuje wyłącznie nowo pobrane pliki dopiero po jawnym kliknięciu w Telegramie, nigdy nie modyfikuje oryginałów i zapisuje opracowania w `<kurs>/ai-notes/*.ai.md`.
