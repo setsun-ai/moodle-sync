@@ -23,7 +23,7 @@ import sys
 
 from . import __version__
 
-SECRET_WORDS = ("TOKEN", "PASSWORD", "SECRET", "WEBHOOK", "HEALTHCHECK")
+SECRET_WORDS = ("TOKEN", "PASSWORD", "SECRET", "WEBHOOK", "HEALTHCHECK", "KEY")
 
 
 def set_setting(key: str, value: str) -> int:

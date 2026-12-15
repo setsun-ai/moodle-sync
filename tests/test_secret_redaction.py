@@ -11,6 +11,7 @@ SECRETS = {
     "DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/secretwebhookpart",
     "SMTP_PASSWORD": "abcd efgh ijkl mnop",
     "HEALTHCHECK_URL": "https://hc-ping.com/5f1c0e6a-secret-uuid",
+    "ANTHROPIC_API_KEY": "sk-ant-api03-secret-test-key-987654321",
 }
 
 
@@ -33,7 +34,7 @@ def test_failing_step_output_contains_no_secret(monkeypatch, capsys):
             f"HTTPSConnectionPool: /webservice/rest/server.php?wstoken={SECRETS['MOODLE_TOKEN']} | "
             f"https://api.telegram.org/bot{SECRETS['TELEGRAM_BOT_TOKEN']}/sendMessage | "
             f"{SECRETS['DISCORD_WEBHOOK_URL']} | smtp auth {SECRETS['SMTP_PASSWORD']} | "
-            f"privatetoken={SECRETS['MOODLE_PRIVATE_TOKEN']}"
+            f"privatetoken={SECRETS['MOODLE_PRIVATE_TOKEN']} | x-api-key={SECRETS['ANTHROPIC_API_KEY']}"
         )
 
     code, output = runner.run_step(step)

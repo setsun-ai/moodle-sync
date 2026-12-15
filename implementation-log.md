@@ -49,3 +49,10 @@ Nowy, opcjonalny podpakiet `moodle_sync/ai/` odizolowany od rdzenia (domyślnie 
 - Dodano klasyfikator 5 trybów + detekcję wielu tematów projektowych, długich zestawów zadań (>8–10), bezpiecznik rozmiaru i estymator tokenów (`znaki / 3.5`) oraz kosztu Haiku vs Sonnet (`moodle_sync/ai/classifier.py`).
 - Dodano tryb `dry_run_files` (`moodle_sync/ai/service.py`) działający lokalnie bez sieci i bez zapisów do bazy; podczas sortowania katalogu pliki kanoniczne mają priorytet przed kopiami `(2)`.
 - Weryfikacja: `.venv/bin/python -m pytest -q` -> **798 passed** (+42 nowe testy), `.venv/bin/ruff check .` -> **0 błędów**.
+
+### Etap 2 — Adapter LLM (Claude API), bezpiecznik budżetowy i 5 szablonów promptów (zakończony)
+- Dodano czyste szablony promptów w stylu „light transparent” (`moodle_sync/ai/prompts.py`) dla wszystkich 5 trybów (`notes`, `workflow`, `solutions`, `english`, `notebook_map`) oraz trybu dwustopniowego `options` (spis opcji projektu). Każdy prompt wymusza zwięzłą sekcję `## TL;DR`, wstrzykuje metryczkę tabelaryczną sidecar, ostrzeżenie o niskiej warstwie tekstowej i doprecyzowanie z Reply; dla angielskiego wymuszona twarda reguła `[BRAK ŹRÓDŁA]`.
+- Dodano podział długich zestawów zadań na paczki (`split_task_chunks`) oraz parser sekcji TL;DR (`extract_tldr`).
+- Dodano cienki interfejs dostawcy `LLMClient` (Protocol), adapter `ClaudeClient` oparty na `requests` (Anthropic Messages API, brak ciężkiego SDK) oraz `BudgetGuardedClient` (`moodle_sync/ai/llm.py`) sprawdzający twardy limit `AI_BUDGET_USD` przed każdym wywołaniem i zapisujący rzeczywisty `usage` w SQLite.
+- Rozszerzono redakcję sekretów o `ANTHROPIC_API_KEY` (`notify._redact`, `__main__.SECRET_WORDS`, `llm.redact_secrets`, `tests/test_secret_redaction.py`).
+- Weryfikacja: `.venv/bin/python -m pytest -q` -> **811 passed** (+13 nowych testów), `.venv/bin/ruff check .` -> **0 błędów**.
