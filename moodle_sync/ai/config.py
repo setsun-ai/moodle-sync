@@ -76,6 +76,42 @@ def course_blacklist() -> list[str]:
     return _parse_csv_list("AI_COURSE_BLACKLIST")
 
 
+def toggle_course_filter(course_name: str) -> None:
+    """Toggle a course in AI_COURSE_WHITELIST (if active) or AI_COURSE_BLACKLIST (default)."""
+    from ..textutil import normalize_for_matching
+
+    target = course_name.strip()
+    if not target:
+        return
+    norm_target = normalize_for_matching(target)
+    wl = course_whitelist()
+    bl = course_blacklist()
+
+    if wl:
+        if any(normalize_for_matching(c) == norm_target for c in wl):
+            new_wl = [c for c in wl if normalize_for_matching(c) != norm_target]
+            core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(new_wl))
+        else:
+            new_wl = [*wl, target]
+            new_bl = [c for c in bl if normalize_for_matching(c) != norm_target]
+            core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(new_wl))
+            if len(new_bl) != len(bl):
+                core_config.set_env_var("AI_COURSE_BLACKLIST", ", ".join(new_bl))
+        return
+
+    if any(normalize_for_matching(c) == norm_target for c in bl):
+        new_bl = [c for c in bl if normalize_for_matching(c) != norm_target]
+    else:
+        new_bl = [*bl, target]
+    core_config.set_env_var("AI_COURSE_BLACKLIST", ", ".join(new_bl))
+
+
+def reset_course_filters() -> None:
+    """Clear both AI course whitelist and blacklist (all active courses allowed)."""
+    core_config.set_env_var("AI_COURSE_WHITELIST", "")
+    core_config.set_env_var("AI_COURSE_BLACKLIST", "")
+
+
 def budget_usd() -> float:
     raw = core_config.env("AI_BUDGET_USD", str(DEFAULT_BUDGET_USD))
     try:

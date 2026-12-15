@@ -133,9 +133,86 @@ COMMANDS = {"courses": "courses", "kursy": "courses", "today": "today", "dzis": 
 
 
 def _handle_ai_command(chat: str, args: list[str]) -> None:
+    from .ai import config as ai_config
+
+    if args:
+        sub = args[0].strip().lower()
+        if sub in ("on", "enable", "1", "start"):
+            ai_config.set_enabled(True)
+        elif sub in ("off", "disable", "0", "stop"):
+            ai_config.set_enabled(False)
+    show_ai_menu(chat)
+
+
+def _ai_known_courses() -> list[str]:
+    """Collect active course names for the AI filter screen, falling back safely if Moodle is unavailable."""
+    from .ai import config as ai_config, db as ai_db, filters as ai_filters
+    from .files import course_display_name
+
+    names: dict[str, str] = {}
+    try:
+        cfg = config.load_courses_config()
+        for course in courseprefs.active(moodle.my_courses()):
+            label = course_display_name(course["fullname"], cfg)
+            names.setdefault(label.casefold(), label)
+    except Exception:
+        pass
+    for entry in state_mod.load().get("downloaded", {}).values():
+        if isinstance(entry, dict) and entry.get("path"):
+            label = ai_filters.infer_course_name(entry["path"])
+            if label != "General":
+                names.setdefault(label.casefold(), label)
+    if config.AI_DB_FILE.exists():
+        for job in ai_db.AIDatabase().list_jobs(limit=200):
+            if job.course_name and job.course_name != "General":
+                names.setdefault(job.course_name.casefold(), job.course_name)
+    for entry in (*ai_config.course_whitelist(), *ai_config.course_blacklist()):
+        names.setdefault(entry.casefold(), entry)
+    return sorted(names.values(), key=str.casefold)
+
+
+def show_ai_menu(chat: str, message_id: int | None = None) -> None:
+    """Interactive AI submenu: status, budget, API key warning, ON/OFF toggle, and courses filter."""
     from .ai import telegram as ai_tg
 
-    send(chat, ai_tg.handle_command(args, chat))
+    text, rows = ai_tg.build_menu_screen()
+    (edit(chat, message_id, text, rows) if message_id else send(chat, text, rows))
+
+
+def show_ai_courses(chat: str, message_id: int) -> None:
+    """Interactive per-course AI inclusion/exclusion screen (edits the same message)."""
+    from .ai import telegram as ai_tg
+
+    courses = _ai_known_courses()
+    STATE["ai_courses"] = courses
+    text, rows = ai_tg.build_courses_screen(courses)
+    edit(chat, message_id, text, rows)
+
+
+def handle_ai_menu_callback(chat: str, message_id: int, rest: str) -> None:
+    """Handle `aim:*` navigation and toggles inside the AI submenu."""
+    from .ai import config as ai_config
+
+    if rest == "home":
+        show_ai_menu(chat, message_id)
+    elif rest == "tog":
+        ai_config.set_enabled(not ai_config.is_enabled())
+        show_ai_menu(chat, message_id)
+    elif rest == "crs":
+        show_ai_courses(chat, message_id)
+    elif rest == "crst":
+        ai_config.reset_course_filters()
+        show_ai_courses(chat, message_id)
+    elif rest.startswith("ct:"):
+        idx_str = rest.partition(":")[2]
+        courses = STATE.get("ai_courses") or _ai_known_courses()
+        if idx_str.isdigit() and int(idx_str) < len(courses):
+            ai_config.toggle_course_filter(courses[int(idx_str)])
+            show_ai_courses(chat, message_id)
+        else:
+            edit(chat, message_id, t("ui_expired"))
+    else:
+        edit(chat, message_id, t("ui_expired"))
 
 
 def handle_command(command: str, args: list[str], chat: str) -> bool:
@@ -1062,7 +1139,7 @@ def quick_mute(chat: str, course_id: int, key: str, kind: str) -> None:
 
 HUB = {  # group -> rows of tiles; a tile that is itself a key here opens that group
     "": [["deadlines", "new", "grades"], ["courses", "today", "search"], ["submit", "forum", "attendance"],
-         ["studies", "settings", "service"]],
+         ["studies", "settings", "service", "ai"]],
     "studies": [["plan", "electives"], ["assign", "card"]],
     "service": [["status", "errors"], ["sync", "pause"], ["cleanup", "update"]],
 }
@@ -1095,7 +1172,7 @@ def hub_action(chat: str, message_id: int, name: str) -> None:
     answers = {"deadlines": telegram_bot.cmd_deadlines, "new": telegram_bot.cmd_new, "grades": telegram_bot.cmd_grades,
                "status": telegram_bot.cmd_status, "plan": telegram_bot.cmd_plan}
     screens = {"courses": show_courses, "today": lambda c, m: show_day(c, 0, m), "settings": show_settings,
-               "pause": show_pause, "electives": show_electives, "assign": show_assign}
+               "pause": show_pause, "electives": show_electives, "assign": show_assign, "ai": show_ai_menu}
     conversations = {"submit": explain_submit, "forum": start_forum, "attendance": start_attendance,
                      "card": show_cards, "errors": show_errors, "sync": show_sync, "cleanup": show_cleanup}
     STATE.clear()
@@ -1331,6 +1408,9 @@ def on_callback(cq: dict, chat: str) -> None:
             from .ai import telegram as ai_tg
 
             ai_tg.handle_callback(cq, chat, answer_callback=False)
+            return
+        if kind == "aim":
+            handle_ai_menu_callback(chat, message_id, rest)
             return
         if data == "x":
             STATE.clear()

@@ -1,4 +1,4 @@
-"""Telegram Human-in-the-Loop layer: proposal cards, <=64B buttons, Reply refinement, polling, and .ai.md delivery."""
+"""Telegram Human-in-the-Loop layer: AI menu UI, proposal cards, <=64B buttons, Reply refinement, polling, and .ai.md delivery."""
 
 import html
 import json
@@ -11,16 +11,8 @@ from pathlib import Path
 import requests
 
 from .. import config as core_config, notify
-from . import classifier, config as ai_config, db as ai_db, extractors, llm, service
-
-MODE_LABELS: dict[str, str] = {
-    "notes": "Notatki",
-    "workflow": "Workflow",
-    "options": "Spis opcji",
-    "solutions": "Rozwiązania zadań",
-    "english": "Angielski / Ściąga",
-    "notebook_map": "Mapa notebooka",
-}
+from ..i18n import t
+from . import classifier, config as ai_config, db as ai_db, extractors, filters, llm, service
 
 ACTION_TO_MODE: dict[str, classifier.AnalysisMode] = {
     "n": classifier.AnalysisMode.NOTES,
@@ -29,14 +21,6 @@ ACTION_TO_MODE: dict[str, classifier.AnalysisMode] = {
     "o": classifier.AnalysisMode.OPTIONS,
     "e": classifier.AnalysisMode.ENGLISH,
     "m": classifier.AnalysisMode.NOTEBOOK_MAP,
-}
-
-WARNING_TEXTS: dict[str, str] = {
-    "low_text": "⚠️ Niska warstwa tekstowa (prawdopodobny skan / slajdy obrazkowe)",
-    "oversized": "🛑 Duży plik — przekracza limit! Odpowiedz (Reply) z zakresem stron (np. 'tylko strony 12-25') lub Pomiń",
-    "many_tasks": "📚 Dużo zadań (>8) — podzielę na paczki albo odpowiedz (Reply) np. 'tylko zadania 1-8'",
-    "multi_topic": "🔀 Kilka tematów do wyboru — zacznij od 'Tylko spis opcji', potem Reply z numerem tematu",
-    "has_sibling_tables": "📊 Wykryto pliki tabelaryczne w folderze (dokleję ich metryczkę jako kontekst)",
 }
 
 # Match page ranges in Reply messages: "tylko strony 12-25", "str. 1-10", "pages 3-6", "s. 4, 8-12"
@@ -55,6 +39,12 @@ class ParsedReply:
 
 def _esc(text) -> str:
     return html.escape(str(text))
+
+
+def _mode_label(mode: str) -> str:
+    key = f"ai_mode_{mode}"
+    translated = t(key)
+    return mode if translated == key else translated
 
 
 def _tg_post(method: str, **params) -> dict:
@@ -84,19 +74,102 @@ def parse_reply_instruction(text: str) -> ParsedReply:
     return ParsedReply(page_range="", custom_instruction=cleaned)
 
 
+# --- AI menu screens (shared by interactive.py and standalone polling) -----------------------
+
+def _filter_summary_lines() -> list[str]:
+    wl = ai_config.course_whitelist()
+    bl = ai_config.course_blacklist()
+    lines: list[str] = []
+    if wl:
+        lines.append(t("ui_ai_filter_wl", courses=_esc(", ".join(wl))))
+    if bl:
+        lines.append(t("ui_ai_filter_bl", courses=_esc(", ".join(bl))))
+    if not lines:
+        lines.append(t("ui_ai_filter_all"))
+    return lines
+
+
+def build_menu_screen(db: ai_db.AIDatabase | None = None) -> tuple[str, list[list[tuple[str, str]]]]:
+    """Build (HTML text, inline rows) for the interactive AI submenu screen."""
+    database = db or ai_db.AIDatabase()
+    enabled = ai_config.is_enabled()
+    summary = database.usage_summary()
+    spent = summary["spent_usd"]
+    budget = ai_config.budget_usd()
+    remaining = max(0.0, budget - spent)
+    counts = summary["jobs_by_status"]
+
+    lines = [
+        t("ui_ai_title"),
+        t("ui_ai_status_on" if enabled else "ui_ai_status_off"),
+    ]
+    if not ai_config.api_key():
+        lines.append(t("ui_ai_no_key"))
+    lines.extend([
+        t("ui_ai_budget", spent=spent, budget=budget, remaining=remaining),
+        t("ui_ai_calls", calls=summary["calls"], in_tok=summary["input_tokens"], out_tok=summary["output_tokens"]),
+        t("ui_ai_jobs", pending=counts.get("proposed", 0), done=counts.get("done", 0), skipped=counts.get("skipped", 0)),
+        *_filter_summary_lines(),
+    ])
+    rows: list[list[tuple[str, str]]] = [
+        [(t("ui_ai_btn_on" if enabled else "ui_ai_btn_off"), "aim:tog")],
+        [(t("ui_ai_btn_courses"), "aim:crs")],
+        [(t("ui_hub_back"), "h")],
+    ]
+    return "\n".join(lines), rows
+
+
+def build_courses_screen(course_names: list[str]) -> tuple[str, list[list[tuple[str, str]]]]:
+    """Build (HTML text, inline rows) for toggling which courses AI analyzes."""
+    wl = ai_config.course_whitelist()
+    bl = ai_config.course_blacklist()
+    lines = [t("ui_ai_courses_title"), *_filter_summary_lines()]
+    rows: list[list[tuple[str, str]]] = []
+    if not course_names:
+        lines.append("\n" + t("ui_ai_courses_empty"))
+    else:
+        for idx, name in enumerate(course_names):
+            allowed, _ = filters.course_allowed(name, wl, bl)
+            icon = "✅" if allowed else "🔕"
+            rows.append([(f"{icon} {name}", f"aim:ct:{idx}")])
+    if wl or bl:
+        rows.append([(t("ui_ai_courses_reset"), "aim:crst")])
+    rows.append([(t("ui_back"), "aim:home")])
+    return "\n".join(lines), rows
+
+
+def format_status(db: ai_db.AIDatabase) -> str:
+    """HTML status text (convenience wrapper over build_menu_screen)."""
+    text, _ = build_menu_screen(db)
+    return text
+
+
+def handle_command(args: list[str], chat_id: str, *, db: ai_db.AIDatabase | None = None) -> str:
+    """Handle `/ai [on|off|status]` command, persisting toggle to .env."""
+    database = db or ai_db.AIDatabase()
+    sub = args[0].strip().lower() if args else "status"
+    if sub in ("on", "enable", "1", "start"):
+        ai_config.set_enabled(True)
+    elif sub in ("off", "disable", "0", "stop"):
+        ai_config.set_enabled(False)
+    return format_status(database)
+
+
+# --- Proposal cards & batching ---------------------------------------------------------------
+
 def format_batch_summary(result: service.IngestResult) -> str:
     """Grouped anti-spam summary sent once before individual candidate cards."""
     n = len(result.proposed)
-    lines = [f"🤖 <b>AI: {n} nowych materiałów gotowych do analizy</b>"]
+    lines = [t("ai_batch_header", n=n)]
     skipped_parts = []
     if result.auto_skipped:
         skipped_parts.append(f"auto-skip: {result.auto_skipped}")
     if result.duplicates:
-        skipped_parts.append(f"duplikaty SHA-256: {result.duplicates}")
+        skipped_parts.append(f"SHA-256: {result.duplicates}")
     if result.course_filtered:
-        skipped_parts.append(f"odfiltrowane kursy: {result.course_filtered}")
+        skipped_parts.append(f"kursy/courses: {result.course_filtered}")
     if skipped_parts:
-        lines.append(f"<i>Pominięto lokalnie ({', '.join(skipped_parts)})</i>")
+        lines.append(t("ai_batch_skipped", details=", ".join(skipped_parts)))
     for job in result.proposed[:10]:
         lines.append(f"• <b>{_esc(job.course_name)}</b>: {_esc(job.filename)}")
     if n > 10:
@@ -106,48 +179,43 @@ def format_batch_summary(result: service.IngestResult) -> str:
 
 def format_proposal_card(job: ai_db.JobRecord) -> str:
     """Format an HTML proposal card with file metadata, token/cost estimates, and warnings."""
-    mode_label = MODE_LABELS.get(job.detected_mode, job.detected_mode)
     light_mark = " ✓" if job.selected_model == "light" else ""
     strong_mark = " ✓" if job.selected_model == "strong" else ""
     lines = [
-        f"🧠 <b>Propozycja AI #{job.id}</b>",
+        t("ai_card_title", id=job.id),
         f"📄 <b>{_esc(job.filename)}</b>",
-        f"📘 Kurs: {_esc(job.course_name)}",
-        f"🏷 Typ: <b>{_esc(mode_label)}</b> · Stron/sekcji: <b>{job.page_count}</b> · ~<b>{job.est_input_tokens:,}</b> tok.",
-        f"💵 Szac. koszt: Haiku ~${job.est_cost_light:.4f}{light_mark} | Sonnet ~${job.est_cost_strong:.4f}{strong_mark}",
+        t("ai_card_course", course=_esc(job.course_name)),
+        t("ai_card_meta", mode=_esc(_mode_label(job.detected_mode)), pages=job.page_count, tokens=job.est_input_tokens),
+        t("ai_card_cost", light=job.est_cost_light, light_mark=light_mark, strong=job.est_cost_strong, strong_mark=strong_mark),
     ]
-    for w in job.warnings:
-        if w in WARNING_TEXTS:
-            lines.append(WARNING_TEXTS[w])
+    for warn in job.warnings:
+        key = f"ai_warn_{warn}"
+        msg = t(key)
+        if msg != key:
+            lines.append(msg)
     if job.page_range:
-        lines.append(f"📌 Zakres stron: <code>{_esc(job.page_range)}</code>")
+        lines.append(t("ai_card_range", range=_esc(job.page_range)))
     if job.custom_instruction:
-        lines.append(f"💬 Doprecyzowanie: <i>{_esc(job.custom_instruction[:200])}</i>")
-    lines.append("<i>Wskazówka: odpowiedz (Reply) na tę wiadomość, aby doprecyzować (np. zakres stron lub zadania).</i>")
+        lines.append(t("ai_card_instr", text=_esc(job.custom_instruction[:200])))
+    lines.append(t("ai_card_reply_hint"))
     return "\n".join(lines)
 
 
 def proposal_buttons(job: ai_db.JobRecord) -> list[list[tuple[str, str]]]:
     """Build compact inline keyboard buttons (every callback_data strictly <= 64 bytes)."""
     jid = job.id
-    row1: list[tuple[str, str]] = [("📝 Notatki", f"ai:n:{jid}"), ("🧭 Workflow", f"ai:w:{jid}")]
-    row2: list[tuple[str, str]] = [("🧮 Rozwiąż zadania", f"ai:s:{jid}"), ("📋 Tylko spis opcji", f"ai:o:{jid}")]
-
-    # Show specialized mode button prominently when detected
-    extra_row: list[tuple[str, str]] = []
+    rows: list[list[tuple[str, str]]] = []
     if job.detected_mode == classifier.AnalysisMode.ENGLISH.value:
-        extra_row.append(("🇬🇧 Ćwiczenia / Ściąga", f"ai:e:{jid}"))
+        rows.append([(t("ai_btn_english"), f"ai:e:{jid}")])
     elif job.detected_mode == classifier.AnalysisMode.NOTEBOOK_MAP.value:
-        extra_row.append(("📓 Mapa notebooka", f"ai:m:{jid}"))
+        rows.append([(t("ai_btn_notebook"), f"ai:m:{jid}")])
+
+    rows.append([(t("ai_btn_notes"), f"ai:n:{jid}"), (t("ai_btn_workflow"), f"ai:w:{jid}")])
+    rows.append([(t("ai_btn_solutions"), f"ai:s:{jid}"), (t("ai_btn_options"), f"ai:o:{jid}")])
 
     light_lbl = "✓ ⚡ Haiku" if job.selected_model == "light" else "⚡ Haiku"
     strong_lbl = "✓ 🧠 Sonnet" if job.selected_model == "strong" else "🧠 Sonnet"
-    model_row = [(light_lbl, f"ai:ml:{jid}"), (strong_lbl, f"ai:ms:{jid}"), ("⏭ Pomiń", f"ai:k:{jid}")]
-
-    rows: list[list[tuple[str, str]]] = []
-    if extra_row:
-        rows.append(extra_row)
-    rows.extend([row1, row2, model_row])
+    rows.append([(light_lbl, f"ai:ml:{jid}"), (strong_lbl, f"ai:ms:{jid}"), (t("ai_btn_skip"), f"ai:k:{jid}")])
     return rows
 
 
@@ -179,38 +247,16 @@ def send_proposals(
     return sent
 
 
-def format_status(db: ai_db.AIDatabase) -> str:
-    """Build HTML summary for /ai status."""
-    enabled = ai_config.is_enabled()
-    summary = db.usage_summary()
-    spent = summary["spent_usd"]
-    budget = ai_config.budget_usd()
-    remaining = max(0.0, budget - spent)
-    counts = summary["jobs_by_status"]
-    wl = ", ".join(ai_config.course_whitelist()) or "wszystkie"
-    bl = ", ".join(ai_config.course_blacklist()) or "brak"
-    lines = [
-        f"🤖 <b>Moduł AI: {'WŁĄCZONY ✅' if enabled else 'WYŁĄCZONY ⏸'}</b>",
-        f"💵 Budżet: <b>${spent:.4f}</b> / ${budget:.2f} (zostało ~${remaining:.4f})",
-        f"📊 Wywołania API: {summary['calls']} ({summary['input_tokens']:,} in / {summary['output_tokens']:,} out)",
-        f"📁 Zadania: oczekujące={counts.get('proposed', 0)}, gotowe={counts.get('done', 0)}, pominięte={counts.get('skipped', 0)}",
-        f"🎯 Whitelist: {_esc(wl)} | Blacklist: {_esc(bl)}",
-        "<i>Komendy: /ai on · /ai off · /ai status</i>",
-    ]
-    return "\n".join(lines)
+# --- Result delivery & callbacks -------------------------------------------------------------
 
-
-def handle_command(args: list[str], chat_id: str, *, db: ai_db.AIDatabase | None = None) -> str:
-    """Handle `/ai [on|off|status]` command, persisting toggle to .env."""
-    database = db or ai_db.AIDatabase()
-    sub = args[0].strip().lower() if args else "status"
-    if sub in ("on", "enable", "1", "start"):
-        ai_config.set_enabled(True)
-        return "✅ <b>Moduł AI włączony</b> (<code>AI_ENABLED=1</code>).\n" + format_status(database)
-    if sub in ("off", "disable", "0", "stop"):
-        ai_config.set_enabled(False)
-        return "⏸ <b>Moduł AI wyłączony</b> (<code>AI_ENABLED=0</code>). Zero kart i zero wywołań API."
-    return format_status(database)
+def _send_attachment_from_temp(filename: str, content: str, caption: str, chat_id: str) -> None:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="moodle-sync-ai-send-"))
+    try:
+        tmp_doc = tmp_dir / filename
+        tmp_doc.write_text(content, encoding="utf-8", newline="\n")
+        notify.send_telegram_document(tmp_doc, caption, chat_id=chat_id)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _send_result_to_telegram(
@@ -225,54 +271,83 @@ def _send_result_to_telegram(
     course = job.course_name if job else "?"
 
     if res.status == "already_processed":
-        notify.send_telegram_html_id(f"ℹ️ To zadanie ({_esc(filename)}) zostało już przetworzone lub trwa.", chat_id=chat_id)
+        notify.send_telegram_html_id(t("ai_res_already", name=_esc(filename)), chat_id=chat_id)
         return
     if res.status == "oversized":
         notify.send_telegram_html_id(f"🛑 <b>{_esc(filename)}</b>\n{_esc(res.error)}", chat_id=chat_id)
         return
     if res.status == "budget_blocked":
         notify.send_telegram_html_id(
-            f"💸 <b>Przekroczono limit budżetu AI!</b>\n"
-            f"Wydano: <b>${res.spent_usd:.4f}</b> / ${res.budget_usd:.2f}.\n"
-            f"Wywołanie dla <b>{_esc(filename)}</b> zostało zatrzymane.",
+            t("ai_res_budget", spent=res.spent_usd, budget=res.budget_usd, name=_esc(filename)),
             chat_id=chat_id,
         )
         return
     if res.status != "done" or res.output_path is None:
-        notify.send_telegram_html_id(f"❌ Błąd analizy <b>{_esc(filename)}</b>: {_esc(res.error)}", chat_id=chat_id)
+        notify.send_telegram_html_id(t("ai_res_error", name=_esc(filename), error=_esc(res.error)), chat_id=chat_id)
         return
 
-    mode_label = MODE_LABELS.get(mode.value, mode.value)
     remaining = max(0.0, res.budget_usd - res.spent_usd)
-    tldr_lines = "\n".join(f"• {_esc(b)}" for b in res.tldr) if res.tldr else "• (szczegóły w załączniku .ai.md)"
+    tldr_lines = "\n".join(f"• {_esc(b)}" for b in res.tldr) if res.tldr else "• (.ai.md)"
     msg_lines = [
-        f"✅ <b>{_esc(mode_label)}: {_esc(filename)}</b>",
+        f"✅ <b>{_esc(_mode_label(mode.value))}: {_esc(filename)}</b>",
         f"📘 {_esc(course)} · <code>{_esc(res.model)}</code>",
         "",
         "<b>TL;DR:</b>",
         tldr_lines,
         "",
-        f"💵 Koszt: ~${res.cost_usd:.4f} ({res.input_tokens:,} in / {res.output_tokens:,} out) · "
-        f"Budżet: ${res.spent_usd:.4f}/${res.budget_usd:.2f} (zostało ${remaining:.4f})",
+        t("ai_res_cost", cost=res.cost_usd, in_tok=res.input_tokens, out_tok=res.output_tokens,
+          spent=res.spent_usd, budget=res.budget_usd, remaining=remaining),
     ]
     buttons = None
     if mode == classifier.AnalysisMode.OPTIONS and job is not None:
-        msg_lines.append("<i>Odpowiedz (Reply) numerem tematu na kartę propozycji, a potem kliknij Workflow.</i>")
-        buttons = [[("🧭 Generuj pełny Workflow", f"ai:w2:{job.id}")]]
+        msg_lines.append(t("ai_res_options_hint"))
+        buttons = [[(t("ai_btn_full_workflow"), f"ai:w2:{job.id}")]]
 
     mid = notify.send_telegram_html_id("\n".join(msg_lines), chat_id=chat_id, buttons=buttons)
     if mode == classifier.AnalysisMode.OPTIONS and job is not None and db is not None and mid and mid > 0:
         db.set_telegram_message_id(job.id, mid)
 
-    # Send attachment FIRST from a safe temp directory outside DOWNLOAD_DIR (immune to concurrent rclone move).
     caption = f"📎 <b>{_esc(course)}</b> — {_esc(res.output_path.name)}"
-    tmp_dir = Path(tempfile.mkdtemp(prefix="moodle-sync-ai-send-"))
-    try:
-        tmp_doc = tmp_dir / res.output_path.name
-        tmp_doc.write_text(res.markdown_content, encoding="utf-8", newline="\n")
-        notify.send_telegram_document(tmp_doc, caption, chat_id=chat_id)
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    _send_attachment_from_temp(res.output_path.name, res.markdown_content, caption, chat_id)
+
+
+def _switch_model_callback(
+    database: ai_db.AIDatabase, job: ai_db.JobRecord, tier: str, chat_id: str, message_id: int | None,
+) -> None:
+    database.set_selected_model(job.id, tier)
+    updated = database.get_job(job.id)
+    if updated and message_id:
+        _tg_post(
+            "editMessageText",
+            chat_id=chat_id,
+            message_id=message_id,
+            text=format_proposal_card(updated),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+            reply_markup=notify.keyboard(proposal_buttons(updated)),
+        )
+
+
+def _skip_job_callback(database: ai_db.AIDatabase, job: ai_db.JobRecord, chat_id: str, message_id: int | None) -> None:
+    database.mark_skipped(job.id, "user_skipped")
+    if message_id:
+        _tg_post(
+            "editMessageText",
+            chat_id=chat_id,
+            message_id=message_id,
+            text=t("ai_res_skipped", name=_esc(job.filename)),
+            parse_mode="HTML",
+        )
+
+
+def _resolve_execution_mode(action: str, job: ai_db.JobRecord) -> tuple[classifier.AnalysisMode, bool] | None:
+    if action == "w2":
+        return classifier.AnalysisMode.WORKFLOW, True
+    if action in ACTION_TO_MODE:
+        mode = ACTION_TO_MODE[action]
+        allow_rerun = job.selected_mode == classifier.AnalysisMode.OPTIONS.value and mode == classifier.AnalysisMode.WORKFLOW
+        return mode, allow_rerun
+    return None
 
 
 def handle_callback(
@@ -302,62 +377,28 @@ def handle_callback(
     message_id = (callback_query.get("message") or {}).get("message_id")
 
     if job is None:
-        notify.send_telegram_html_id(f"⚠️ Nie znaleziono zadania AI #{job_id}.", chat_id=chat_id)
+        notify.send_telegram_html_id(t("ai_res_not_found", id=job_id), chat_id=chat_id)
         return True
 
     if action in ("ml", "ms"):
-        tier = "light" if action == "ml" else "strong"
-        database.set_selected_model(job.id, tier)
-        updated = database.get_job(job.id)
-        if updated and message_id:
-            _tg_post(
-                "editMessageText",
-                chat_id=chat_id,
-                message_id=message_id,
-                text=format_proposal_card(updated),
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-                reply_markup=notify.keyboard(proposal_buttons(updated)),
-            )
+        _switch_model_callback(database, job, "light" if action == "ml" else "strong", chat_id, message_id)
         return True
-
     if action == "k":
-        database.mark_skipped(job.id, "user_skipped")
-        if message_id:
-            _tg_post(
-                "editMessageText",
-                chat_id=chat_id,
-                message_id=message_id,
-                text=f"⏭ Pominięto: <b>{_esc(job.filename)}</b>",
-                parse_mode="HTML",
-            )
+        _skip_job_callback(database, job, chat_id, message_id)
         return True
 
-    allow_rerun = False
-    if action == "w2":
-        mode = classifier.AnalysisMode.WORKFLOW
-        allow_rerun = True
-    elif action in ACTION_TO_MODE:
-        mode = ACTION_TO_MODE[action]
-        allow_rerun = job.selected_mode == classifier.AnalysisMode.OPTIONS.value and mode == classifier.AnalysisMode.WORKFLOW
-    else:
+    resolved = _resolve_execution_mode(action, job)
+    if resolved is None:
         return True
+    mode, allow_rerun = resolved
 
     res = service.execute_job(
-        job.id,
-        mode,
-        db=database,
-        client=client,
-        allow_rerun_from_done=allow_rerun,
-        write_output=False,
+        job.id, mode, db=database, client=client, allow_rerun_from_done=allow_rerun, write_output=False,
     )
     _send_result_to_telegram(res, chat_id, mode, db=database)
     if res.status == "done" and res.output_path is not None:
         service.persist_and_upload_output(
-            res.output_path,
-            res.output_rel_path,
-            res.markdown_content,
-            upload_to_cloud=upload_to_cloud,
+            res.output_path, res.output_rel_path, res.markdown_content, upload_to_cloud=upload_to_cloud,
         )
     return True
 
@@ -377,49 +418,61 @@ def handle_reply(msg: dict, chat_id: str, *, db: ai_db.AIDatabase | None = None)
         return True
     parsed = parse_reply_instruction(text)
 
-    page_count = job.page_count
-    char_count = job.char_count
-    est_in = job.est_input_tokens
-    cost_light = job.est_cost_light
-    cost_strong = job.est_cost_strong
-    warnings = list(job.warnings)
-
     try:
         doc = service.load_document_for_job(job)
         effective_range = parsed.page_range or job.page_range
         if effective_range:
             doc = extractors.slice_document_pages(doc, effective_range)
         cls = classifier.classify_document(doc, job.course_name)
-        page_count = doc.page_count
-        char_count = doc.char_count
-        est_in = cls.est_input_tokens
-        cost_light = cls.est_cost_light
-        cost_strong = cls.est_cost_strong
-        warnings = list(cls.warnings)
     except (extractors.ExtractionError, ValueError) as e:
-        notify.send_telegram_html_id(f"⚠️ Niepoprawny zakres / błąd odczytu: {_esc(e)}", chat_id=chat_id)
+        notify.send_telegram_html_id(t("ai_reply_bad_range", error=_esc(e)), chat_id=chat_id)
         return True
 
     updated = database.update_refinement(
         job.id,
         page_range=parsed.page_range if parsed.page_range else job.page_range,
         custom_instruction=parsed.custom_instruction,
-        page_count=page_count,
-        char_count=char_count,
-        est_input_tokens=est_in,
-        est_cost_light=cost_light,
-        est_cost_strong=cost_strong,
-        warnings=warnings,
+        page_count=doc.page_count,
+        char_count=doc.char_count,
+        est_input_tokens=cls.est_input_tokens,
+        est_cost_light=cls.est_cost_light,
+        est_cost_strong=cls.est_cost_strong,
+        warnings=list(cls.warnings),
     )
     if updated is not None:
         mid = notify.send_telegram_html_id(
-            "✏️ <b>Zaktualizowano parametry analizy</b>\n\n" + format_proposal_card(updated),
+            t("ai_reply_updated") + "\n\n" + format_proposal_card(updated),
             chat_id=chat_id,
             buttons=proposal_buttons(updated),
         )
         if mid and mid > 0:
             database.set_telegram_message_id(updated.id, mid)
     return True
+
+
+def _dispatch_update(
+    update: dict, chat_id: str, database: ai_db.AIDatabase, client: llm.LLMClient | None, upload_to_cloud: bool,
+) -> bool:
+    cq = update.get("callback_query")
+    if cq:
+        cq_chat = str((cq.get("message") or {}).get("chat", {}).get("id", ""))
+        return cq_chat == chat_id and handle_callback(
+            cq, chat_id, db=database, client=client, upload_to_cloud=upload_to_cloud,
+        )
+
+    msg = update.get("message") or {}
+    if str(msg.get("chat", {}).get("id", "")) != chat_id:
+        return False
+    text = str(msg.get("text") or "").strip()
+    if not text:
+        return False
+    if text.startswith("/ai"):
+        parts = text.split()
+        reply_html = handle_command(parts[1:], chat_id, db=database)
+        _, rows = build_menu_screen(database)
+        notify.send_telegram_html_id(reply_html, chat_id=chat_id, buttons=rows)
+        return True
+    return handle_reply(msg, chat_id, db=database)
 
 
 def poll_updates(
@@ -456,29 +509,7 @@ def poll_updates(
 
     processed = 0
     for update in updates:
-        uid = int(update["update_id"])
-        database.set_meta("telegram_offset", str(uid + 1))
-
-        cq = update.get("callback_query")
-        if cq:
-            cq_chat = str((cq.get("message") or {}).get("chat", {}).get("id", ""))
-            if cq_chat == chat_id and handle_callback(cq, chat_id, db=database, client=client, upload_to_cloud=upload_to_cloud):
-                processed += 1
-            continue
-
-        msg = update.get("message") or {}
-        if str(msg.get("chat", {}).get("id", "")) != chat_id:
-            continue
-        text = str(msg.get("text") or "").strip()
-        if not text:
-            continue
-
-        if text.startswith("/ai"):
-            parts = text.split()
-            reply_html = handle_command(parts[1:], chat_id, db=database)
-            notify.send_telegram_html_id(reply_html, chat_id=chat_id)
+        database.set_meta("telegram_offset", str(int(update["update_id"]) + 1))
+        if _dispatch_update(update, chat_id, database, client, upload_to_cloud):
             processed += 1
-        elif handle_reply(msg, chat_id, db=database):
-            processed += 1
-
     return processed
