@@ -41,6 +41,7 @@ Komentarz prowadzącego: Dobra robota, uwagi w sekcji 3.
 - 🖥️ **Działa, jak chcesz:** dwuklik, kiedy masz ochotę, automatycznie, gdy komputer jest włączony, albo 24/7 na Raspberry Pi.
 - 🌍 **Po polsku i po angielsku:** komunikaty, bot i dokumentacja.
 - 📱 **Moodle w Telegramie:** przeglądaj sekcje kursu z linkami prosto do kopii na Dysku (`/kursy`), sprawdź, co pojawiło się dziś (`/dzis`), znajdź dowolny pobrany plik i odbierz go na czacie (`/szukaj`), a jeśli włączysz (`MOODLE_ACTIONS=1`) – oddawaj zadania, wysyłając botowi plik (sprawdzony pod kątem dozwolonych formatów i rozmiaru, nazwany jak zadanie), pisz na forach i zaznaczaj obecność z kodu QR, linku albo hasła. Nic nie zostanie wysłane bez Twojego ✅.
+- 🧠 **Opcjonalny asystent AI (domyślnie wyłączony):** lokalnie i za darmo filtruje nowo pobrane materiały oraz wysyła na Telegrama karty propozycji z wyceną tokenów i kosztu — nic nie trafia do modelu bez Twojego kliknięcia. Działa z własnym kluczem (Anthropic, Gemini, OpenAI, OpenRouter, Groq) albo lokalnie przez Ollamę, z kontrolą kursów, budżetu i dostawcy w `/menu` → **🧠 AI**.
 - 🔒 **Prywatnie, domyślnie tylko do odczytu:** Twoje dane zostają na Twoim komputerze i w Twojej chmurze. Oddaje i publikuje tylko to, co potwierdzisz w bocie, i tylko z `MOODLE_ACTIONS=1`.
 
 ## Szybki start
@@ -59,33 +60,6 @@ Pełna instrukcja: **[Pierwsze kroki](docs/pl/getting-started.md)**.
 | komputer włączony w ciągu dnia | [automatycznie co 30 min](docs/pl/running.md#automatycznie-na-komputerze) (Harmonogram zadań Windows / macOS / Linux) |
 | Raspberry Pi albo serwer domowy | [24/7 co 15 min + bot Telegram](docs/pl/raspberry-pi.md) |
 
-## Opcjonalny asystent AI (wielu dostawców)
-
-Domyślnie wyłączony (`AI_ENABLED=0`). Po włączeniu (`/menu` → **🧠 AI**) nowo pobrane materiały są lokalnie filtrowane za darmo (deduplikacja SHA-256, auto-skip, szacowanie tokenów i kosztu) i trafiają na Telegrama jako karty propozycji — wywołanie API następuje dopiero po Twoim kliknięciu. Dostawcę możesz przełączać w menu **🔌 Dostawca ▸** albo dopisać 2–3 linijki do `.env`:
-
-```env
-# Gemini (domyślnie tryb darmowego tieru)
-GEMINI_API_KEY=AIza...
-AI_DAILY_LIMIT=20
-
-# Anthropic (Claude)
-ANTHROPIC_API_KEY=sk-ant-...
-AI_BUDGET_USD=3.50
-
-# OpenAI
-OPENAI_API_KEY=sk-...
-OPENAI_BUDGET_USD=5.00
-
-# OpenRouter
-OPENROUTER_API_KEY=sk-or-...
-OPENROUTER_BUDGET_USD=5.00
-
-# Ollama (lokalnie za darmo, bez klucza API)
-AI_PROVIDER=ollama
-OLLAMA_BASE_URL=http://localhost:11434/v1
-OLLAMA_FAST_MODEL=llama3.2
-```
-
 ## Dokumentacja
 
 | | |
@@ -98,6 +72,7 @@ OLLAMA_FAST_MODEL=llama3.2
 | [Chmura](docs/pl/storage.md) | Folder synchronizowany, Dysk Google, OneDrive, rclone |
 | [Kalendarz](docs/pl/google-calendar.md) | Synchronizacja z Kalendarzem Google albo link subskrypcji |
 | [Konfiguracja](docs/pl/configuration.md) | Wszystkie opcje, `courses.json`, kategorie |
+| [Asystent AI](docs/pl/ai.md) | Opcjonalne opracowania materiałów (Anthropic, Gemini, OpenAI, OpenRouter, Groq, Ollama) |
 | [Problemy i FAQ](docs/pl/troubleshooting.md) | Błędy i pytania |
 | [Jak to działa](docs/pl/how-it-works.md) | Architektura i decyzje projektowe, do nauki |
 | [Zasady korzystania](docs/pl/responsible-use.md) · [Prywatność](PRIVACY.md#po-polsku) · [Bezpieczeństwo](SECURITY.md#po-polsku) | Prawa autorskie, regulaminy uczelni, dokąd trafiają dane |
@@ -107,6 +82,7 @@ OLLAMA_FAST_MODEL=llama3.2
 - **Dozwolony sposób:** moodle-sync korzysta z **oficjalnego API aplikacji mobilnej Moodle** na **Twoim własnym** koncie, tak samo jak aplikacja Moodle na telefonie. Tylko **czyta** Twoje dane i robi to kulturalnie: kilkadziesiąt zapytań na przebieg, z identyfikatorem, który podaje nazwę projektu.
 - **Materiały zostają prywatne:** należą do autorów. Trzymaj je w **swojej prywatnej** chmurze i **nigdy nie udostępniaj folderu ani linków publicznie**. Nie przesyłaj też dalej ogłoszeń z cudzymi danymi. → **[Zasady korzystania](docs/pl/responsible-use.md)**
 - **Twoje dane:** zostają na Twoim komputerze i w usługach, które **Ty** wybierzesz. Projekt nie ma serwerów ani telemetrii. → **[Prywatność](PRIVACY.md#po-polsku)**
+- **Opcjonalna analiza AI:** domyślnie wyłączona (`AI_ENABLED=0`). Tekst jest wyciągany lokalnie i wysyłany do wybranego dostawcy dopiero po zatwierdzeniu konkretnego pliku na karcie w Telegramie (albo w ogóle nie opuszcza Twojego komputera przy lokalnej Ollamie). Klucze zostają w `.env`; pamiętaj o zasadach uczelni dla materiałów objętych prawem autorskim. → **[Asystent AI](docs/pl/ai.md)**
 - **Token to odpowiednik hasła:** zostaje w `.env` i nigdy nie trafia do logów ani do sieci. → **[Bezpieczeństwo](SECURITY.md#po-polsku)**
 - **Brak powiązań** z Moodle ani żadną uczelnią i brak gwarancji. Ważne terminy zawsze sprawdzaj też w samym Moodle.
 

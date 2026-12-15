@@ -43,6 +43,7 @@ Teacher's feedback: Good work, see comments in section 3.
 - 🖥️ **Runs how you want:** double-click when you feel like it, automatically while your computer is on, or 24/7 on a Raspberry Pi.
 - 🌍 **English and Polish:** messages, bot and documentation.
 - 📱 **Moodle in Telegram:** browse a course's sections with links straight to your Drive copy (`/courses`), see what appeared today (`/today`), find any downloaded file and get it in the chat (`/search`), and - if you switch it on (`MOODLE_ACTIONS=1`) - submit an assignment by sending the bot a file (checked against the allowed types and size, renamed after the assignment), post to a forum and mark attendance from a QR code, a link or a password. Nothing is sent without your ✅.
+- 🧠 **Optional AI study assistant (off by default):** filters newly downloaded files locally for free and sends Telegram proposal cards with token and cost estimates — nothing is sent to a model until you tap a button. Works with your own key (Anthropic, Gemini, OpenAI, OpenRouter, Groq) or locally via Ollama, with courses, budget, and provider controls in `/menu` → **🧠 AI**.
 - 🔒 **Private, read-only by default:** your data stays on your computer and your cloud. It submits or posts only what you confirm in the bot, and only with `MOODLE_ACTIONS=1`.
 
 ## Quick start
@@ -61,33 +62,6 @@ Full walk-through: **[Getting started](docs/en/getting-started.md)**.
 | a computer that's on during the day | [automatic sync every 30 min](docs/en/running.md#automatically-on-your-computer) (Windows Task Scheduler / macOS / Linux) |
 | a Raspberry Pi or home server | [24/7 every 15 min + Telegram bot](docs/en/raspberry-pi.md) |
 
-## Optional AI study assistant (multi-provider)
-
-Off by default (`AI_ENABLED=0`). When enabled (`/menu` → **🧠 AI**), newly downloaded materials are filtered locally for free (SHA-256 dedup, auto-skip, token/cost estimate) and sent as Telegram proposal cards — no API call happens until you tap a button. Switch providers in one tap under **🔌 Provider ▸**, or add a 2–3 line block to `.env`:
-
-```env
-# Gemini (free tier by default)
-GEMINI_API_KEY=AIza...
-AI_DAILY_LIMIT=20
-
-# Anthropic (Claude)
-ANTHROPIC_API_KEY=sk-ant-...
-AI_BUDGET_USD=3.50
-
-# OpenAI
-OPENAI_API_KEY=sk-...
-OPENAI_BUDGET_USD=5.00
-
-# OpenRouter
-OPENROUTER_API_KEY=sk-or-...
-OPENROUTER_BUDGET_USD=5.00
-
-# Ollama (local & free, no API key needed)
-AI_PROVIDER=ollama
-OLLAMA_BASE_URL=http://localhost:11434/v1
-OLLAMA_FAST_MODEL=llama3.2
-```
-
 ## Documentation
 
 | | |
@@ -100,6 +74,7 @@ OLLAMA_FAST_MODEL=llama3.2
 | [Storage](docs/en/storage.md) | Synced folder, Google Drive, OneDrive, rclone |
 | [Google Calendar](docs/en/google-calendar.md) | Calendar sync or subscription link |
 | [Configuration](docs/en/configuration.md) | Every option, `courses.json`, categories |
+| [AI assistant](docs/en/ai.md) | Optional multi-provider study notes (Anthropic, Gemini, OpenAI, OpenRouter, Groq, Ollama) |
 | [Troubleshooting & FAQ](docs/en/troubleshooting.md) | Errors and questions |
 | [How it works](docs/en/how-it-works.md) | Architecture and design decisions, for learning |
 | [Responsible use](docs/en/responsible-use.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) | Copyright, university rules, what data goes where |
@@ -109,6 +84,7 @@ OLLAMA_FAST_MODEL=llama3.2
 - **Allowed use:** moodle-sync uses the **official Moodle mobile app API** with **your own** account, the same way the Moodle app on your phone does. It only **reads** your data, and it does so politely: a few dozen requests per run, with a user agent that names the project.
 - **Materials stay private:** course materials belong to their authors. Keep them in **your private** storage and **never share the folder or links publicly**. Don't forward announcements with other people's data either. → **[Responsible use](docs/en/responsible-use.md)**
 - **Your data:** it stays on your computer and in the services **you** choose. There are no project servers and no telemetry. → **[Privacy](PRIVACY.md)**
+- **Optional AI analysis:** off by default (`AI_ENABLED=0`). Text is extracted locally and sent to your chosen provider only after you approve a specific file on its Telegram card (or never leaves your machine with local Ollama). API keys stay in `.env`; check your university's rules before sending copyrighted course materials to external AI APIs. → **[AI assistant](docs/en/ai.md)**
 - **Your token is a password-equivalent:** it stays in `.env`, and is never logged or uploaded. → **[Security](SECURITY.md)**
 - **Not affiliated** with Moodle or any university; no warranty. Always double-check important deadlines in Moodle itself.
 
