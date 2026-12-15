@@ -107,12 +107,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("key")
     p.add_argument("value")
     p = sub.add_parser("ai", help="optional AI study material analysis (Claude API + Telegram HITL)")
-    p.add_argument("ai_action", choices=["status", "on", "off", "scan", "poll"],
-                   help="status | on | off | scan | poll")
-    p.add_argument("path", nargs="?", default="", help="with scan: file or folder to inspect (default: DOWNLOAD_DIR)")
-    p.add_argument("--dir", dest="scan_dir", default="", help="with scan: explicit local folder to inspect")
-    p.add_argument("--dry-run", action="store_true", help="with scan: local Stage 0 & cost estimate only (no network)")
-    p.add_argument("--timeout", type=int, default=0, help="with poll: Telegram getUpdates timeout in seconds")
+    ai_sub = p.add_subparsers(dest="ai_action", required=True, metavar="<action>")
+    ai_sub.add_parser("status", help="show AI toggle, budget and job counts")
+    ai_sub.add_parser("on", help="enable AI analysis (AI_ENABLED=1)")
+    ai_sub.add_parser("off", help="disable AI analysis (AI_ENABLED=0)")
+    p_scan = ai_sub.add_parser("scan", help="inspect files (use --dry-run for local Stage 0 estimate)")
+    p_scan.add_argument("path", nargs="?", default="", help="file or folder to inspect (default: DOWNLOAD_DIR)")
+    p_scan.add_argument("--dir", dest="scan_dir", default="", help="explicit local folder to inspect")
+    p_scan.add_argument("--dry-run", action="store_true", help="local Stage 0 & cost estimate only (no network)")
+    p_poll = ai_sub.add_parser("poll", help="process pending Telegram approvals and replies")
+    p_poll.add_argument("--timeout", type=int, default=0, help="Telegram getUpdates timeout in seconds")
 
     args = parser.parse_args(argv)
     cmd = args.command
@@ -135,7 +139,13 @@ def main(argv: list[str] | None = None) -> int:
         return run(log_file=args.log_file, ai_override=args.ai_override)
     if cmd == "ai":
         from .ai import run_cli
-        return run_cli(args.ai_action, path=args.path, scan_dir=args.scan_dir, dry_run=args.dry_run, timeout=args.timeout)
+        return run_cli(
+            args.ai_action,
+            path=getattr(args, "path", ""),
+            scan_dir=getattr(args, "scan_dir", ""),
+            dry_run=getattr(args, "dry_run", False),
+            timeout=getattr(args, "timeout", 0),
+        )
     if cmd == "download":
         from .files import run
         return run(dry_run=args.dry_run, limit=args.limit, baseline=args.baseline, reorganize=args.reorganize,

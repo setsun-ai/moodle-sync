@@ -277,9 +277,15 @@ class TestPollingCommandsAndSyncIntegration:
         _make_pdf(dl / "Stats" / "Wyklady" / "w1.pdf", ["Probability distributions and variance " * 6])
         assert cli_main(["ai", "on"]) == 0
         assert ai_config.is_enabled() is True
-        assert cli_main(["ai", "scan", "--dry-run", str(dl)]) == 0
-        out = capsys.readouterr().out
-        assert "w1.pdf" in out and "PROPOSE" in out
+        for argv in (
+            ["ai", "scan", "--dry-run", str(dl)],
+            ["ai", "scan", str(dl), "--dry-run"],
+            ["ai", "scan", "--dry-run", "--dir", str(dl)],
+            ["ai", "scan", "--dir", str(dl), "--dry-run"],
+        ):
+            assert cli_main(argv) == 0
+            out = capsys.readouterr().out
+            assert "w1.pdf" in out and "PROPOSE" in out
         assert cli_main(["ai", "off"]) == 0
         assert ai_config.is_enabled() is False
 
