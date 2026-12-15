@@ -149,3 +149,63 @@ class TestProposalCardsI18nAndStyle:
             for row in kb["inline_keyboard"]:
                 for btn in row:
                     assert len(btn["callback_data"].encode("utf-8")) <= 64
+
+
+class TestSafeStartupAndOptionalDeps:
+    def test_moodle_sync_works_cleanly_when_ai_disabled_and_no_api_key(self, bot, monkeypatch):
+        from moodle_sync import runner, storage, telegram_bot
+
+        monkeypatch.delenv("AI_ENABLED", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.setattr("requests.post", lambda *a, **k: pytest.fail("no HTTP POST expected"))
+        monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("no HTTP GET expected"))
+
+        # Sync step skips cleanly without touching DB or network
+        assert runner.run_ai_step() == 2
+        assert not config.AI_DB_FILE.exists()
+
+        # Storage backup (no rclone) and bot status/menu run cleanly without errors
+        storage.backup_state()
+        assert "moodle-sync" in telegram_bot.cmd_status("1")
+        assert interactive.handle_command("menu", [], "1") is True
+        click("h:ai")
+        assert "ANTHROPIC_API_KEY" in bot["edits"][-1][0]
+
+    def test_extractors_fallback_cleanly_without_optional_packages(self, tmp_path, monkeypatch):
+        import builtins
+        from types import SimpleNamespace
+
+        from pptx import Presentation
+
+        from moodle_sync.ai import extractors
+
+        # Prepare a real PPTX, CSV, and dummy XLSX before blocking optional imports
+        deck = tmp_path / "slides.pptx"
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = "Fallback Slide"
+        slide.placeholders[1].text = "Extracted via pure stdlib ZIP and XML without python-pptx."
+        prs.save(deck)
+        (tmp_path / "data.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+        (tmp_path / "book.xlsx").write_bytes(b"dummy")
+        dummy_pdf = tmp_path / "lec.pdf"
+        dummy_pdf.write_bytes(b"%PDF-1.4")
+
+        real_import = builtins.__import__
+
+        def block_optional(name, *args, **kwargs):
+            if name in ("pypdf", "pptx", "openpyxl"):
+                raise ImportError(f"Simulated missing optional package: {name}")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", block_optional)
+        monkeypatch.setattr(
+            extractors.subprocess, "run",
+            lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="Page 1 via pdftotext\x0c", stderr=""),
+        )
+
+        # PPTX uses pure-stdlib ZIP/XML fallback, PDF uses pdftotext, tabular reads CSV and ignores XLSX cleanly
+        pptx_doc = extractors.extract_document(deck)
+        assert "Fallback Slide" in pptx_doc.text and "data.csv" in pptx_doc.tabular_context
+        pdf_doc = extractors.extract_document(dummy_pdf, include_tabular=False)
+        assert "Page 1 via pdftotext" in pdf_doc.text

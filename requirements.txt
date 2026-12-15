@@ -4,3 +4,5 @@ python-dotenv>=1.0
 # Google Calendar (optional feature, but small - installed for everyone)
 google-auth>=2.20
 google-auth-oauthlib>=1.0
+# Optional AI module works out of the box (pdftotext + stdlib ZIP/XML/CSV/JSON + requests).
+# For native Python PDF/PPTX/XLSX extraction: pip install ".[ai]" (pypdf, python-pptx, openpyxl)
