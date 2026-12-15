@@ -61,13 +61,16 @@ def is_ai_artifact(path: Path) -> bool:
 
 def course_allowed(course_name: str, whitelist: list[str], blacklist: list[str]) -> tuple[bool, str]:
     """Check whether a course passes blacklist (priority) and whitelist filters."""
+    if whitelist == [ai_config.NONE_SENTINEL]:
+        return False, "course_not_whitelisted"
     normalized = normalize_for_matching(course_name)
     for entry in blacklist:
         needle = normalize_for_matching(entry)
         if needle and needle in normalized:
             return False, "course_blacklisted"
     if whitelist:
-        if any(normalize_for_matching(entry) in normalized for entry in whitelist if entry.strip()):
+        effective = [entry for entry in whitelist if entry.strip() and entry.strip() != ai_config.NONE_SENTINEL]
+        if any(normalize_for_matching(entry) in normalized for entry in effective):
             return True, ""
         return False, "course_not_whitelisted"
     return True, ""

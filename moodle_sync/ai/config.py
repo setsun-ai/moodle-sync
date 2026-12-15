@@ -15,6 +15,7 @@ DEFAULT_MAX_PAGES = 40
 DEFAULT_MAX_CHARS = 80_000
 DEFAULT_LOW_TEXT_THRESHOLD = 120
 DEFAULT_NOTES_DIR = "ai-notes"
+NONE_SENTINEL = "__NONE__"
 
 # Pricing in USD per 1M tokens: (input_per_1m, output_per_1m)
 MODEL_PRICING_BY_FAMILY: dict[str, tuple[float, float]] = {
@@ -76,21 +77,49 @@ def course_blacklist() -> list[str]:
     return _parse_csv_list("AI_COURSE_BLACKLIST")
 
 
+def is_none_selected() -> bool:
+    """True when the user explicitly deselected every course for AI."""
+    return course_whitelist() == [NONE_SENTINEL]
+
+
+def select_courses(course_names: list[str]) -> None:
+    """Allow only the given courses for AI (or none if the list is empty)."""
+    cleaned = [name.strip() for name in course_names if name and name.strip() and name.strip() != NONE_SENTINEL]
+    if not cleaned:
+        deselect_all_courses()
+        return
+    core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(cleaned))
+    core_config.set_env_var("AI_COURSE_BLACKLIST", "")
+
+
+def deselect_all_courses() -> None:
+    """Exclude every course from AI cleanly without relying on an empty whitelist."""
+    core_config.set_env_var("AI_COURSE_WHITELIST", NONE_SENTINEL)
+    core_config.set_env_var("AI_COURSE_BLACKLIST", "")
+
+
 def toggle_course_filter(course_name: str) -> None:
     """Toggle a course in AI_COURSE_WHITELIST (if active) or AI_COURSE_BLACKLIST (default)."""
     from ..textutil import normalize_for_matching
 
     target = course_name.strip()
-    if not target:
+    if not target or target == NONE_SENTINEL:
         return
     norm_target = normalize_for_matching(target)
     wl = course_whitelist()
     bl = course_blacklist()
 
+    if is_none_selected():
+        select_courses([target])
+        return
+
     if wl:
         if any(normalize_for_matching(c) == norm_target for c in wl):
             new_wl = [c for c in wl if normalize_for_matching(c) != norm_target]
-            core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(new_wl))
+            if new_wl:
+                core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(new_wl))
+            else:
+                deselect_all_courses()
         else:
             new_wl = [*wl, target]
             new_bl = [c for c in bl if normalize_for_matching(c) != norm_target]

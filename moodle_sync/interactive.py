@@ -154,6 +154,54 @@ def _ai_moodle_course_names() -> list[str]:
         return []
 
 
+def _ai_current_semester_courses() -> list[str]:
+    """Resolve active, observed courses for the current semester (using studyplan + courseprefs, with offline fallback)."""
+    import time as time_mod
+
+    from .ai import filters as ai_filters
+    from .files import course_display_name
+
+    cfg = config.load_courses_config()
+    try:
+        active = courseprefs.active(moodle.my_courses())
+    except Exception:
+        active = []
+
+    if active:
+        off = courseprefs.muted(active, cfg)
+        observed = [c for c in active if courseprefs.allows(off, c["id"], "files")] or active
+        st = state_mod.load()
+        if studyplan.plan_url() or studyplan.study_start():
+            plan = studyplan.load_plan(st) if studyplan.plan_url() else None
+            assigned = studyplan.assign_courses(observed, plan, cfg, st)
+            cur_sem = studyplan.semester_by_term(studyplan.term_of(time_mod.time()), plan, studyplan.study_start())
+            if cur_sem is None:
+                sems = [a["semester"] for a in assigned.values() if a.get("semester")]
+                cur_sem = max(sems) if sems else None
+            if cur_sem is not None:
+                in_sem = [c for c in observed if assigned.get(c["id"], {}).get("semester") == cur_sem]
+                if in_sem:
+                    return sorted({course_display_name(c["fullname"], cfg) for c in in_sem}, key=str.casefold)
+        return sorted({course_display_name(c["fullname"], cfg) for c in observed}, key=str.casefold)
+
+    # Offline fallback: inspect Semester N folders in state.json
+    by_sem: dict[int, set[str]] = {}
+    for entry in state_mod.load().get("downloaded", {}).values():
+        path = entry.get("path") if isinstance(entry, dict) else ""
+        if not path:
+            continue
+        first = path.split("/", 1)[0]
+        m = re.search(r"\d+", first) if studyplan.is_semester_folder(first) else None
+        sem_num = int(m.group(0)) if m else 0
+        label = ai_filters.infer_course_name(path)
+        if label != "General":
+            by_sem.setdefault(sem_num, set()).add(label)
+    if not by_sem:
+        return []
+    top_sem = max(by_sem)
+    return sorted(by_sem[top_sem], key=str.casefold)
+
+
 def _ai_known_courses() -> list[str]:
     """Collect active course names for the AI filter screen, falling back safely if Moodle is unavailable."""
     from .ai import config as ai_config, db as ai_db, filters as ai_filters
@@ -169,7 +217,7 @@ def _ai_known_courses() -> list[str]:
     candidates += [*ai_config.course_whitelist(), *ai_config.course_blacklist()]
     unique: dict[str, str] = {}
     for label in candidates:
-        if label and label != "General":
+        if label and label not in ("General", ai_config.NONE_SENTINEL):
             unique.setdefault(label.casefold(), label)
     return sorted(unique.values(), key=str.casefold)
 
@@ -203,8 +251,14 @@ def handle_ai_menu_callback(chat: str, message_id: int, rest: str) -> None:
         show_ai_menu(chat, message_id)
     elif rest == "crs":
         show_ai_courses(chat, message_id)
-    elif rest == "crst":
+    elif rest in ("call", "crst"):
         ai_config.reset_course_filters()
+        show_ai_courses(chat, message_id)
+    elif rest == "csem":
+        ai_config.select_courses(_ai_current_semester_courses())
+        show_ai_courses(chat, message_id)
+    elif rest == "cnone":
+        ai_config.deselect_all_courses()
         show_ai_courses(chat, message_id)
     elif rest.startswith("ct:"):
         idx_str = rest.partition(":")[2]

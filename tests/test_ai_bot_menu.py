@@ -102,18 +102,19 @@ class TestAIMenuNavigation:
         click("h:ai")
         click("aim:crs")
         text, rows = bot["edits"][-1]
-        assert "Machine Learning" in str(rows) and "English C1" in str(rows)
+        assert "1. ✅ English C1" in text and "2. ✅ Machine Learning" in text
         assert ("↩️ Back", "aim:home") in rows[-1]
 
         # Tap first course (English C1 sorted alphabetically) -> added to blacklist (🔕)
         click("aim:ct:0")
         assert "English C1" in ai_config.course_blacklist()
-        _, rows_after = bot["edits"][-1]
-        assert any("🔕 English C1" == lbl for row in rows_after for lbl, _ in row)
-        assert any(cb == "aim:crst" for row in rows_after for _, cb in row)
+        text_after, rows_after = bot["edits"][-1]
+        assert "1. 🔕 English C1" in text_after
+        assert any("🔕 1" == lbl for row in rows_after for lbl, _ in row)
+        assert any(cb == "aim:call" for row in rows_after for _, cb in row)
 
-        # Reset filter -> back to all courses
-        click("aim:crst")
+        # Reset filter ("All") -> back to all courses
+        click("aim:call")
         assert ai_config.course_blacklist() == [] and ai_config.course_whitelist() == []
 
         # Back to AI submenu in same message
@@ -125,8 +126,62 @@ class TestAIMenuNavigation:
         monkeypatch.setattr(moodle, "my_courses", lambda: (_ for _ in ()).throw(moodle.NotConfigured("no token")))
         state_mod.save({"downloaded": {"f1": {"path": "Algorithms/Lectures/w1.pdf"}}})
         click("aim:crs")
-        _, rows = bot["edits"][-1]
-        assert any("Algorithms" in lbl for row in rows for lbl, _ in row)
+        text, rows = bot["edits"][-1]
+        assert "1. ✅ Algorithms" in text
+        assert any("1" in lbl for row in rows for lbl, _ in row)
+
+    def test_ai_courses_bulk_actions_all_current_semester_and_deselect_all(self, bot, monkeypatch):
+        from moodle_sync import courseprefs, studyplan
+        from moodle_sync.ai import filters
+
+        monkeypatch.setenv("LANGUAGE", "pl")
+        courses = [
+            {"id": 10, "fullname": "Analiza matematyczna I (sem 1)", "startdate": 1_728_000_000},
+            {"id": 11, "fullname": "Uczenie maszynowe (sem 3)", "startdate": 1_791_000_000},
+            {"id": 12, "fullname": "Nowoczesne zastosowania sztucznej inteligencji w biomolekułach", "startdate": 1_791_000_000},
+        ]
+        monkeypatch.setattr(moodle, "my_courses", lambda: courses)
+        # Mute course 10 for files and assign semesters 1 vs 3 (current = 3)
+        monkeypatch.setattr(studyplan, "plan_url", lambda: "https://ects.example/plan")
+        monkeypatch.setattr(studyplan, "load_plan", lambda st: [
+            {"number": 1, "year": 2024, "season": "winter", "subjects": []},
+            {"number": 3, "year": 2026, "season": "winter", "subjects": []},
+        ])
+        monkeypatch.setattr(studyplan, "assign_courses", lambda cs, plan, cfg, st: {
+            10: {"semester": 1}, 11: {"semester": 3}, 12: {"semester": 3},
+        })
+        monkeypatch.setattr(studyplan, "term_of", lambda ts: (2026, "winter"))
+        courseprefs.switch(courses[0], ["files"], False)
+
+        click("aim:crs")
+        # 1) "Ten semestr" selects ONLY active current-semester courses (11 & 12, NOT sem-1 course 10)
+        click("aim:csem")
+        wl = ai_config.course_whitelist()
+        assert "Uczenie maszynowe (sem 3)" in wl
+        assert "Nowoczesne zastosowania sztucznej inteligencji w biomolekułach" in wl
+        assert "Analiza matematyczna I (sem 1)" not in wl
+
+        # 2) "Odznacz" disables ALL courses cleanly without error
+        click("aim:cnone")
+        assert ai_config.is_none_selected() is True
+        for c in courses:
+            allowed, _ = filters.course_allowed(c["fullname"], ai_config.course_whitelist(), ai_config.course_blacklist())
+            assert allowed is False
+        text_none, _ = bot["edits"][-1]
+        assert "__NONE__" not in text_none  # never expose internal sentinel to user
+        assert "🔕" in text_none and "✅" not in text_none.split("\n", 2)[-1]
+
+        # Toggling one course back ON enables just that course; toggling it OFF again returns to none-selected (NOT all!)
+        click("aim:ct:0")
+        assert len(ai_config.course_whitelist()) == 1
+        click("aim:ct:0")
+        assert ai_config.is_none_selected() is True
+
+        # 3) "Wszystkie" clears filters so all courses are enabled again
+        click("aim:call")
+        assert ai_config.course_whitelist() == [] and ai_config.course_blacklist() == []
+        for c in courses:
+            assert filters.course_allowed(c["fullname"], [], [])[0] is True
 
 
 class TestProposalCardsI18nAndStyle:
@@ -149,6 +204,58 @@ class TestProposalCardsI18nAndStyle:
             for row in kb["inline_keyboard"]:
                 for btn in row:
                     assert len(btn["callback_data"].encode("utf-8")) <= 64
+
+    def test_zero_ellipsis_truncation_and_proportional_rows_across_all_ai_screens(self, tmp_path, monkeypatch):
+        """Every AI button in PL & EN must fit cleanly on a narrow phone screen without '...' truncation."""
+        database = ai_db.AIDatabase(tmp_path / "ai.db")
+        long_courses = [
+            "Nowoczesne zastosowania sztucznej inteligencji w modelowaniu biomolekuł (grupa 2)",
+            "Zaawansowana analiza danych wielowymiarowych i metody bayesowskie w praktyce",
+            "Język angielski specjalistyczny C1 dla kierunków informatycznych",
+            "Statystyka matematyczna i procesy stochastyczne",
+            "Programowanie równoległe i rozproszone na GPU",
+        ]
+
+        for lang in ("pl", "en"):
+            monkeypatch.setenv("LANGUAGE", lang)
+
+            # 1) AI submenu (both OFF and ON)
+            for enabled in (False, True):
+                ai_config.set_enabled(enabled)
+                _, menu_rows = ai_tg.build_menu_screen(database)
+                kb = notify.keyboard(menu_rows)
+                for row in kb["inline_keyboard"]:
+                    for btn in row:
+                        assert "…" not in btn["text"], (lang, "menu", btn)
+                        assert notify.fits(btn["text"], len(row)), (lang, "menu", btn, len(row))
+
+            # 2) Courses screen with very long course names
+            text, crs_rows = ai_tg.build_courses_screen(long_courses)
+            for full_name in long_courses:
+                assert full_name in text  # full name always visible in message body
+            kb = notify.keyboard(crs_rows)
+            for row in kb["inline_keyboard"]:
+                for btn in row:
+                    assert "…" not in btn["text"], (lang, "courses", btn)
+                    assert notify.fits(btn["text"], len(row)), (lang, "courses", btn, len(row))
+
+            # 3) Proposal cards across all modes and both model tiers
+            for mode in ("notes", "workflow", "options", "solutions", "english", "notebook_map"):
+                for tier in ("light", "strong"):
+                    job = ai_db.JobRecord(
+                        id=7, sha256="x", source_path="/tmp/a.pdf", rel_path="a.pdf", moodle_file_id="",
+                        course_name="ML", filename="a.pdf", status=ai_db.JobStatus.PROPOSED, skip_reason="",
+                        detected_mode=mode, selected_mode="", selected_model=tier, page_count=5, char_count=2000,
+                        text_density=400.0, est_input_tokens=600, est_cost_light=0.002, est_cost_strong=0.008,
+                        warnings=(), page_range="", custom_instruction="", telegram_message_id=None,
+                        output_path="", output_rel_path="", cached_file_type="pdf", cached_pages_json="",
+                        cached_tabular_context="", last_error="", created_at=0.0, updated_at=0.0,
+                    )
+                    kb = notify.keyboard(ai_tg.proposal_buttons(job))
+                    for row in kb["inline_keyboard"]:
+                        for btn in row:
+                            assert "…" not in btn["text"], (lang, mode, tier, btn)
+                            assert notify.fits(btn["text"], len(row)), (lang, mode, tier, btn, len(row))
 
 
 class TestSafeStartupAndOptionalDeps:

@@ -77,6 +77,8 @@ def parse_reply_instruction(text: str) -> ParsedReply:
 # --- AI menu screens (shared by interactive.py and standalone polling) -----------------------
 
 def _filter_summary_lines() -> list[str]:
+    if ai_config.is_none_selected():
+        return [t("ui_ai_filter_none")]
     wl = ai_config.course_whitelist()
     bl = ai_config.course_blacklist()
     lines: list[str] = []
@@ -84,9 +86,7 @@ def _filter_summary_lines() -> list[str]:
         lines.append(t("ui_ai_filter_wl", courses=_esc(", ".join(wl))))
     if bl:
         lines.append(t("ui_ai_filter_bl", courses=_esc(", ".join(bl))))
-    if not lines:
-        lines.append(t("ui_ai_filter_all"))
-    return lines
+    return lines or [t("ui_ai_filter_all")]
 
 
 def build_menu_screen(db: ai_db.AIDatabase | None = None) -> tuple[str, list[list[tuple[str, str]]]]:
@@ -112,15 +112,18 @@ def build_menu_screen(db: ai_db.AIDatabase | None = None) -> tuple[str, list[lis
         *_filter_summary_lines(),
     ])
     rows: list[list[tuple[str, str]]] = [
-        [(t("ui_ai_btn_on" if enabled else "ui_ai_btn_off"), "aim:tog")],
-        [(t("ui_ai_btn_courses"), "aim:crs")],
+        [(t("ui_ai_btn_on" if enabled else "ui_ai_btn_off"), "aim:tog"), (t("ui_ai_btn_courses"), "aim:crs")],
         [(t("ui_hub_back"), "h")],
     ]
     return "\n".join(lines), rows
 
 
 def build_courses_screen(course_names: list[str]) -> tuple[str, list[list[tuple[str, str]]]]:
-    """Build (HTML text, inline rows) for toggling which courses AI analyzes."""
+    """
+    Build (HTML text, inline rows) for toggling which courses AI analyzes.
+    Full course names are listed numbered in the message body so nothing is ever truncated,
+    paired with equal-width compact numbered buttons (4 per row) and 3 bulk QoL actions.
+    """
     wl = ai_config.course_whitelist()
     bl = ai_config.course_blacklist()
     lines = [t("ui_ai_courses_title"), *_filter_summary_lines()]
@@ -128,13 +131,18 @@ def build_courses_screen(course_names: list[str]) -> tuple[str, list[list[tuple[
     if not course_names:
         lines.append("\n" + t("ui_ai_courses_empty"))
     else:
+        lines.append("")
+        tiles: list[tuple[str, str]] = []
         for idx, name in enumerate(course_names):
             allowed, _ = filters.course_allowed(name, wl, bl)
             icon = "✅" if allowed else "🔕"
-            rows.append([(f"{icon} {name}", f"aim:ct:{idx}")])
-    if wl or bl:
-        rows.append([(t("ui_ai_courses_reset"), "aim:crst")])
-    rows.append([(t("ui_back"), "aim:home")])
+            num = idx + 1
+            lines.append(f"{num}. {icon} {_esc(name)}")
+            tiles.append((f"{icon} {num}", f"aim:ct:{idx}"))
+        for start in range(0, len(tiles), 4):
+            rows.append(tiles[start : start + 4])
+    rows.append([(t("ui_ai_courses_all"), "aim:call"), (t("ui_ai_courses_current"), "aim:csem")])
+    rows.append([(t("ui_ai_courses_none"), "aim:cnone"), (t("ui_back"), "aim:home")])
     return "\n".join(lines), rows
 
 
@@ -213,8 +221,8 @@ def proposal_buttons(job: ai_db.JobRecord) -> list[list[tuple[str, str]]]:
     rows.append([(t("ai_btn_notes"), f"ai:n:{jid}"), (t("ai_btn_workflow"), f"ai:w:{jid}")])
     rows.append([(t("ai_btn_solutions"), f"ai:s:{jid}"), (t("ai_btn_options"), f"ai:o:{jid}")])
 
-    light_lbl = "✓ ⚡ Haiku" if job.selected_model == "light" else "⚡ Haiku"
-    strong_lbl = "✓ 🧠 Sonnet" if job.selected_model == "strong" else "🧠 Sonnet"
+    light_lbl = "✓ Haiku" if job.selected_model == "light" else "⚡ Haiku"
+    strong_lbl = "✓ Sonnet" if job.selected_model == "strong" else "🧠 Sonnet"
     rows.append([(light_lbl, f"ai:ml:{jid}"), (strong_lbl, f"ai:ms:{jid}"), (t("ai_btn_skip"), f"ai:k:{jid}")])
     return rows
 
