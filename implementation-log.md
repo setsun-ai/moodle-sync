@@ -56,3 +56,20 @@ Nowy, opcjonalny podpakiet `moodle_sync/ai/` odizolowany od rdzenia (domyślnie 
 - Dodano cienki interfejs dostawcy `LLMClient` (Protocol), adapter `ClaudeClient` oparty na `requests` (Anthropic Messages API, brak ciężkiego SDK) oraz `BudgetGuardedClient` (`moodle_sync/ai/llm.py`) sprawdzający twardy limit `AI_BUDGET_USD` przed każdym wywołaniem i zapisujący rzeczywisty `usage` w SQLite.
 - Rozszerzono redakcję sekretów o `ANTHROPIC_API_KEY` (`notify._redact`, `__main__.SECRET_WORDS`, `llm.redact_secrets`, `tests/test_secret_redaction.py`).
 - Weryfikacja: `.venv/bin/python -m pytest -q` -> **811 passed** (+13 nowych testów), `.venv/bin/ruff check .` -> **0 błędów**.
+
+### Etap 3 — Warstwa Telegrama (HITL) i integracja z `moodle-sync` (zakończony)
+- Dodano `moodle_sync/ai/telegram.py`:
+  - Grupowanie anty-spamowe (`format_batch_summary`, `send_proposals`): najpierw odfiltrowanie auto-skip/duplikatów/kursów, przy >1 kandydacie jedno zbiorcze podsumowanie + karty propozycji (przy 0 kandydatach zero wiadomości).
+  - Karty propozycji z nazwą pliku, kursem, typem, liczbą stron, estymacją tokenów i kosztu Haiku vs Sonnet, ostrzeżeniami (skan, duży plik, wiele zadań, wiele tematów, wykryte tabele).
+  - Kompaktowe przyciski inline `ai:<akcja>:<id>` (<= 16 bajtów, bezpiecznie poniżej limitu 64B Telegrama): `Notatki`, `Workflow`, `Rozwiąż zadania`, `Tylko spis opcji`, tryby specjalistyczne (`Ćwiczenia / Ściąga`, `Mapa notebooka`), przełącznik modelu `Haiku`/`Sonnet` i `Pomiń`.
+  - Obsługa Reply na kartę bota (parsowanie zakresu stron typu `tylko strony 12-25`, numerów zadań, wyboru tematu, własnych instrukcji) z ponowną estymacją i odblokowaniem bezpiecznika rozmiaru po zawężeniu zakresu stron.
+  - Tryb dwustopniowy `options` -> Reply z numerem tematu bezpośrednio na wynik opcji -> `Workflow` (`ai:w2:<id>`).
+  - Polling `getUpdates` (`poll_updates`) z zapisem `telegram_offset` w SQLite po każdej aktualizacji (działanie bez serwera 24/7 + pełna idempotencja).
+  - Zwrot wyniku: TL;DR (do 5 punktów) + rzeczywisty koszt i pozostały budżet w wiadomości Telegrama, załącznik `.ai.md` przez `sendDocument` oraz atomowy zapis lokalny w `<katalog_kursu>/ai-notes/<nazwa>.ai.md` (z tempem `.part` kompatybilnym z `--exclude *.part` rclone'a; zero modyfikacji oryginałów).
+- Zintegrowano moduł z `moodle-sync`:
+  - `moodle_sync/files.py`: zapisywanie listy nowo pobranych ścieżek bieżącego przebiegu (`state["last_downloaded_paths"]`) — brak skanowania całego dysku i brak pętli nieskończonej.
+  - `moodle_sync/runner.py`: opcjonalny krok `step_ai` (zaraz po `step_files`, przed `step_storage` aby działał również z `KEEP_LOCAL=0`), zwraca `2` gdy `AI_ENABLED=0`; obsługa flag `--ai` / `--no-ai`.
+  - `moodle_sync/__main__.py`: podkomenda `ai <status|on|off|scan|poll>` z `--dry-run` i `--timeout`, oraz flagi `--ai` / `--no-ai` dla `run`.
+  - `moodle_sync/interactive.py`: obsługa `/ai [on|off|status]`, callbacków `ai:*` (bez podwójnego `answerCallbackQuery`) i Reply na karty AI w działającym bocie 24/7.
+  - `moodle_sync/notify.py`, `moodle_sync/i18n.py`, `.env.example`: `send_telegram_html_id`, tłumaczenia `step_ai` (`pl`/`en`), dokumentacja zmiennych `AI_*`.
+- Weryfikacja: `.venv/bin/python -m pytest -q` -> **822 passed** (+66 nowych testów łącznie w Etapach 1–3), `.venv/bin/ruff check .` -> **0 błędów**.

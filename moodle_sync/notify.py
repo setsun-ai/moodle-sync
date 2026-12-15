@@ -129,12 +129,12 @@ def keyboard(rows: list) -> dict:
                                 for row in fit_rows(rows)]}
 
 
-def send_telegram_html(text: str, chat_id: str | None = None, buttons: list | None = None,
-                       silent: bool = False) -> bool:
-    """Send ready HTML (parse_mode=HTML), optionally with buttons (see keyboard). Returns True on success."""
+def send_telegram_html_id(text: str, chat_id: str | None = None, buttons: list | None = None,
+                          silent: bool = False) -> int | None:
+    """Send ready HTML (parse_mode=HTML), optionally with buttons. Returns message_id on success, else None."""
     chat_id = chat_id or config.env("TELEGRAM_CHAT_ID")
     if not (config.env("TELEGRAM_BOT_TOKEN") and chat_id):
-        return False
+        return None
     if len(text) > TELEGRAM_LIMIT:
         text = text[: TELEGRAM_LIMIT - 20] + "\n…"
     extra = {"reply_markup": keyboard(buttons)} if buttons else {}
@@ -152,11 +152,25 @@ def send_telegram_html(text: str, chat_id: str | None = None, buttons: list | No
             })
         if resp.status_code != 200:
             print(f"[telegram] HTTP {resp.status_code} {resp.text[:200]}")
-            return False
-        return True
+            return None
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and isinstance(body.get("result"), dict):
+                mid = body["result"].get("message_id")
+                if mid is not None:
+                    return int(mid)
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return 0
     except requests.RequestException as e:
         print(f"[telegram] {_redact(str(e))}")
-        return False
+        return None
+
+
+def send_telegram_html(text: str, chat_id: str | None = None, buttons: list | None = None,
+                       silent: bool = False) -> bool:
+    """Send ready HTML (parse_mode=HTML), optionally with buttons (see keyboard). Returns True on success."""
+    return send_telegram_html_id(text, chat_id=chat_id, buttons=buttons, silent=silent) is not None
 
 
 def send_telegram_document(path, caption: str, chat_id: str | None = None, silent: bool = False) -> bool:

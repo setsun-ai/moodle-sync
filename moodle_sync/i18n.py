@@ -22,6 +22,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "result_error": {"pl": "BŁĄD (kod {code})", "en": "ERROR (code {code})"},
     "run_busy": {"pl": "Inne uruchomienie jeszcze trwa - kończę.", "en": "Another run is still in progress - exiting."},
     "step_files": {"pl": "Pobieranie plików", "en": "Downloading files"},
+    "step_ai": {"pl": "Analiza AI (propozycje)", "en": "AI analysis (proposals)"},
     "step_storage": {"pl": "Wysyłka do chmury", "en": "Upload to cloud"},
     "step_calendar": {"pl": "Kalendarz", "en": "Calendar"},
     "step_watch": {"pl": "Ogłoszenia i oceny", "en": "Announcements and grades"},

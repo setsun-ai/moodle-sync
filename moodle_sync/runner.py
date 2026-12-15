@@ -66,9 +66,16 @@ WEEKLY_DAY, WEEKLY_HOUR = 6, 18  # Sunday, from 18:00
 LOCK_BUSY = 3
 LOG_MAX_BYTES = 1_000_000
 
+def run_ai_step(ai_override: bool | None = None) -> int:
+    from . import ai
+
+    return ai.run_sync_step(ai_override=ai_override)
+
+
 # (i18n key of the step name, function) - each returns 0 ok / 1 error / 2 skipped
 STEPS = [
     ("step_files", lambda: files.run()),
+    ("step_ai", lambda: run_ai_step()),
     ("step_syllabus", lambda: studyplan.run()),
     ("step_storage", lambda: storage.run()),
     ("step_calendar", lambda: calendar_sync.run()),
@@ -275,7 +282,7 @@ def _open_log(path: Path):
     return open(path, "a", encoding="utf-8")
 
 
-def run(log_file: str | None = None) -> int:
+def run(log_file: str | None = None, ai_override: bool | None = None) -> int:
     log = _open_log(Path(log_file)) if log_file else None
     # pythonw.exe (Windows, hidden window) has no console: sys.stdout is None.
     out = log or sys.stdout
@@ -283,13 +290,13 @@ def run(log_file: str | None = None) -> int:
         out = _open_log(config.LOG_DIR / "sync.log")
     try:
         with redirect_stdout(out):
-            return _run()
+            return _run(ai_override=ai_override)
     finally:
         if log:
             log.close()
 
 
-def _run() -> int:
+def _run(ai_override: bool | None = None) -> int:
     until = pause.paused_until()
     if until is not None:  # /pause in the bot; the healthcheck still hears from us, so it doesn't raise the alarm
         when = t("ui_pause_until", when=f"{datetime.fromtimestamp(until):%d.%m %H:%M}") if until else \
@@ -309,7 +316,8 @@ def _run() -> int:
         for key, func in STEPS:
             name = t(key)
             print(f"\n--- {name} ---", flush=True)
-            code, output = run_step(func)
+            step_fn = (lambda: run_ai_step(ai_override=ai_override)) if (key == "step_ai" and ai_override is not None) else func
+            code, output = run_step(step_fn)
             results.append((name, code, output))
 
         state = state_mod.load()  # steps saved their own changes - read them back

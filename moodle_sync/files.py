@@ -567,6 +567,9 @@ def run(dry_run: bool = False, limit: int = 0, baseline: bool = False, reorganiz
     if limit:
         pending = pending[:limit]
     if not pending:
+        if not dry_run:
+            state["last_downloaded_paths"] = []
+            state_mod.save(state)
         print(t("files_none"))
         return 0
 
@@ -621,6 +624,8 @@ def run(dry_run: bool = False, limit: int = 0, baseline: bool = False, reorganiz
         buttons = download_buttons([fid for fid, _ in wanted], [path for _, path in wanted], state)
         state_mod.save(state)
         notify("files", t("notify_files_title", n=len(loud)), new_files_message(paths), buttons=buttons)
+    state["last_downloaded_paths"] = [path for _, path, _ in done]
+    state_mod.save(state)
     autosend(pushed)
     return 1 if failed else 0
 

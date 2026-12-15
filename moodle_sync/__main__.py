@@ -62,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor", help="check the configuration")
     p = sub.add_parser("run", help="one full sync (what the scheduler runs)")
     p.add_argument("--log-file", help="append output to this file (used by scheduled runs)")
+    ai_grp = p.add_mutually_exclusive_group()
+    ai_grp.add_argument("--ai", dest="ai_override", action="store_true", default=None,
+                        help="force-enable AI analysis for this run")
+    ai_grp.add_argument("--no-ai", dest="ai_override", action="store_false",
+                        help="force-disable AI analysis for this run")
     sub.add_parser("token", help="get a new Moodle token")
     p = sub.add_parser("download", help="only download new files")
     p.add_argument("--dry-run", action="store_true")
@@ -101,6 +106,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("set", help="change one setting in .env safely, e.g.: set LANGUAGE pl")
     p.add_argument("key")
     p.add_argument("value")
+    p = sub.add_parser("ai", help="optional AI study material analysis (Claude API + Telegram HITL)")
+    p.add_argument("ai_action", choices=["status", "on", "off", "scan", "poll"],
+                   help="status | on | off | scan | poll")
+    p.add_argument("path", nargs="?", default="", help="with scan: file or folder to inspect (default: DOWNLOAD_DIR)")
+    p.add_argument("--dry-run", action="store_true", help="with scan: local Stage 0 & cost estimate only (no network)")
+    p.add_argument("--timeout", type=int, default=0, help="with poll: Telegram getUpdates timeout in seconds")
 
     args = parser.parse_args(argv)
     cmd = args.command
@@ -120,7 +131,10 @@ def main(argv: list[str] | None = None) -> int:
         return run()
     if cmd == "run":
         from .runner import run
-        return run(log_file=args.log_file)
+        return run(log_file=args.log_file, ai_override=args.ai_override)
+    if cmd == "ai":
+        from .ai import run_cli
+        return run_cli(args.ai_action, path=args.path, dry_run=args.dry_run, timeout=args.timeout)
     if cmd == "download":
         from .files import run
         return run(dry_run=args.dry_run, limit=args.limit, baseline=args.baseline, reorganize=args.reorganize,

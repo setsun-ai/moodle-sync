@@ -128,7 +128,14 @@ COMMANDS = {"courses": "courses", "kursy": "courses", "today": "today", "dzis": 
             "cleanup": "cleanup", "porzadki": "cleanup", "porządki": "cleanup", "assign": "assign",
             "przypisz": "assign", "card": "card", "karta": "card", "errors": "errors", "bledy": "errors",
             "błędy": "errors", "sync": "sync", "pause": "pause", "pauza": "pause", "search": "search",
-            "szukaj": "search", "settings": "settings", "ustawienia": "settings", "menu": "menu", "start": "menu"}
+            "szukaj": "search", "settings": "settings", "ustawienia": "settings", "menu": "menu", "start": "menu",
+            "ai": "ai"}
+
+
+def _handle_ai_command(chat: str, args: list[str]) -> None:
+    from .ai import telegram as ai_tg
+
+    send(chat, ai_tg.handle_command(args, chat))
 
 
 def handle_command(command: str, args: list[str], chat: str) -> bool:
@@ -143,7 +150,8 @@ def handle_command(command: str, args: list[str], chat: str) -> bool:
          "forum": start_forum, "attendance": start_attendance, "submit": explain_submit,
          "electives": show_electives, "cleanup": show_cleanup, "assign": show_assign, "card": show_cards,
          "errors": show_errors, "sync": show_sync, "pause": show_pause,
-         "search": lambda c: search_files(c, args), "settings": show_settings, "menu": show_hub}[kind](chat)
+         "search": lambda c: search_files(c, args), "settings": show_settings, "menu": show_hub,
+         "ai": lambda c: _handle_ai_command(c, args)}[kind](chat)
     except Exception as e:  # a command must never crash the bot
         fail(chat, e)
     return True
@@ -1260,7 +1268,12 @@ def search_files(chat: str, args: list[str]) -> None:
 # --- text replies and buttons ------------------------------------------------------------------
 
 def on_text(msg: dict, chat: str) -> bool:
-    """Free text: an attendance link, or the answer the bot is waiting for. True if handled."""
+    """Free text: an AI card reply, an attendance link, or the answer the bot is waiting for. True if handled."""
+    if msg.get("reply_to_message"):
+        from .ai import telegram as ai_tg
+
+        if ai_tg.handle_reply(msg, chat):
+            return True
     text = msg["text"].strip()
     link = attendance.parse_link(text)
     if link:
@@ -1314,6 +1327,11 @@ def on_callback(cq: dict, chat: str) -> None:
         pass
     kind, _, rest = data.partition(":")
     try:
+        if kind == "ai":
+            from .ai import telegram as ai_tg
+
+            ai_tg.handle_callback(cq, chat, answer_callback=False)
+            return
         if data == "x":
             STATE.clear()
             edit(chat, message_id, t("ui_cancelled"))
