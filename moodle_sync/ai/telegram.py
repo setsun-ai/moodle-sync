@@ -3,6 +3,8 @@
 import html
 import json
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -261,8 +263,16 @@ def _send_result_to_telegram(
     mid = notify.send_telegram_html_id("\n".join(msg_lines), chat_id=chat_id, buttons=buttons)
     if mode == classifier.AnalysisMode.OPTIONS and job is not None and db is not None and mid and mid > 0:
         db.set_telegram_message_id(job.id, mid)
+
+    # Send attachment FIRST from a safe temp directory outside DOWNLOAD_DIR (immune to concurrent rclone move).
     caption = f"📎 <b>{_esc(course)}</b> — {_esc(res.output_path.name)}"
-    notify.send_telegram_document(res.output_path, caption, chat_id=chat_id)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="moodle-sync-ai-send-"))
+    try:
+        tmp_doc = tmp_dir / res.output_path.name
+        tmp_doc.write_text(res.markdown_content, encoding="utf-8", newline="\n")
+        notify.send_telegram_document(tmp_doc, caption, chat_id=chat_id)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def handle_callback(
@@ -272,6 +282,7 @@ def handle_callback(
     db: ai_db.AIDatabase | None = None,
     client: llm.LLMClient | None = None,
     answer_callback: bool = True,
+    upload_to_cloud: bool = True,
 ) -> bool:
     """Handle `ai:<action>:<job_id>` inline button callback. Returns True if handled."""
     data = str(callback_query.get("data") or "")
@@ -332,8 +343,22 @@ def handle_callback(
     else:
         return True
 
-    res = service.execute_job(job.id, mode, db=database, client=client, allow_rerun_from_done=allow_rerun)
+    res = service.execute_job(
+        job.id,
+        mode,
+        db=database,
+        client=client,
+        allow_rerun_from_done=allow_rerun,
+        write_output=False,
+    )
     _send_result_to_telegram(res, chat_id, mode, db=database)
+    if res.status == "done" and res.output_path is not None:
+        service.persist_and_upload_output(
+            res.output_path,
+            res.output_rel_path,
+            res.markdown_content,
+            upload_to_cloud=upload_to_cloud,
+        )
     return True
 
 
@@ -359,23 +384,21 @@ def handle_reply(msg: dict, chat_id: str, *, db: ai_db.AIDatabase | None = None)
     cost_strong = job.est_cost_strong
     warnings = list(job.warnings)
 
-    source = Path(job.source_path)
-    if source.is_file():
-        try:
-            doc = extractors.extract_document(source)
-            effective_range = parsed.page_range or job.page_range
-            if effective_range:
-                doc = extractors.slice_document_pages(doc, effective_range)
-            cls = classifier.classify_document(doc, job.course_name)
-            page_count = doc.page_count
-            char_count = doc.char_count
-            est_in = cls.est_input_tokens
-            cost_light = cls.est_cost_light
-            cost_strong = cls.est_cost_strong
-            warnings = list(cls.warnings)
-        except (extractors.ExtractionError, ValueError) as e:
-            notify.send_telegram_html_id(f"⚠️ Niepoprawny zakres / błąd odczytu: {_esc(e)}", chat_id=chat_id)
-            return True
+    try:
+        doc = service.load_document_for_job(job)
+        effective_range = parsed.page_range or job.page_range
+        if effective_range:
+            doc = extractors.slice_document_pages(doc, effective_range)
+        cls = classifier.classify_document(doc, job.course_name)
+        page_count = doc.page_count
+        char_count = doc.char_count
+        est_in = cls.est_input_tokens
+        cost_light = cls.est_cost_light
+        cost_strong = cls.est_cost_strong
+        warnings = list(cls.warnings)
+    except (extractors.ExtractionError, ValueError) as e:
+        notify.send_telegram_html_id(f"⚠️ Niepoprawny zakres / błąd odczytu: {_esc(e)}", chat_id=chat_id)
+        return True
 
     updated = database.update_refinement(
         job.id,
@@ -404,6 +427,7 @@ def poll_updates(
     db: ai_db.AIDatabase | None = None,
     client: llm.LLMClient | None = None,
     timeout: int = 0,
+    upload_to_cloud: bool = True,
 ) -> int:
     """
     On-demand / sync-time polling via Telegram getUpdates (no 24/7 server required).
@@ -438,7 +462,7 @@ def poll_updates(
         cq = update.get("callback_query")
         if cq:
             cq_chat = str((cq.get("message") or {}).get("chat", {}).get("id", ""))
-            if cq_chat == chat_id and handle_callback(cq, chat_id, db=database, client=client):
+            if cq_chat == chat_id and handle_callback(cq, chat_id, db=database, client=client, upload_to_cloud=upload_to_cloud):
                 processed += 1
             continue
 

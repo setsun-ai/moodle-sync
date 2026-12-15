@@ -1,4 +1,4 @@
-"""SQLite persistence and strict state machine for AI analysis jobs, SHA-256 dedup, and API usage."""
+"""SQLite persistence and strict state machine for AI analysis jobs, SHA-256 dedup, cache, and API usage."""
 
 import json
 import sqlite3
@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sha256 TEXT NOT NULL UNIQUE,
     source_path TEXT NOT NULL,
+    rel_path TEXT NOT NULL DEFAULT '',
+    moodle_file_id TEXT NOT NULL DEFAULT '',
     course_name TEXT NOT NULL,
     filename TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN (
@@ -49,6 +51,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     custom_instruction TEXT NOT NULL DEFAULT '',
     telegram_message_id INTEGER,
     output_path TEXT NOT NULL DEFAULT '',
+    output_rel_path TEXT NOT NULL DEFAULT '',
+    cached_file_type TEXT NOT NULL DEFAULT '',
+    cached_pages_json TEXT NOT NULL DEFAULT '',
+    cached_tabular_context TEXT NOT NULL DEFAULT '',
     last_error TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -56,6 +62,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_tg_msg ON jobs(telegram_message_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_out_rel ON jobs(output_rel_path);
 
 CREATE TABLE IF NOT EXISTS api_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,12 +80,23 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 
+MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("rel_path", "TEXT NOT NULL DEFAULT ''"),
+    ("moodle_file_id", "TEXT NOT NULL DEFAULT ''"),
+    ("output_rel_path", "TEXT NOT NULL DEFAULT ''"),
+    ("cached_file_type", "TEXT NOT NULL DEFAULT ''"),
+    ("cached_pages_json", "TEXT NOT NULL DEFAULT ''"),
+    ("cached_tabular_context", "TEXT NOT NULL DEFAULT ''"),
+)
+
 
 @dataclass(frozen=True)
 class JobRecord:
     id: int
     sha256: str
     source_path: str
+    rel_path: str
+    moodle_file_id: str
     course_name: str
     filename: str
     status: JobStatus
@@ -97,6 +115,10 @@ class JobRecord:
     custom_instruction: str
     telegram_message_id: int | None
     output_path: str
+    output_rel_path: str
+    cached_file_type: str
+    cached_pages_json: str
+    cached_tabular_context: str
     last_error: str
     created_at: float
     updated_at: float
@@ -111,6 +133,8 @@ def _row_to_job(row: sqlite3.Row) -> JobRecord:
         id=int(row["id"]),
         sha256=row["sha256"],
         source_path=row["source_path"],
+        rel_path=row["rel_path"],
+        moodle_file_id=row["moodle_file_id"],
         course_name=row["course_name"],
         filename=row["filename"],
         status=JobStatus(row["status"]),
@@ -129,20 +153,32 @@ def _row_to_job(row: sqlite3.Row) -> JobRecord:
         custom_instruction=row["custom_instruction"],
         telegram_message_id=row["telegram_message_id"],
         output_path=row["output_path"],
+        output_rel_path=row["output_rel_path"],
+        cached_file_type=row["cached_file_type"],
+        cached_pages_json=row["cached_pages_json"],
+        cached_tabular_context=row["cached_tabular_context"],
         last_error=row["last_error"],
         created_at=float(row["created_at"]),
         updated_at=float(row["updated_at"]),
     )
 
 
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+    for col, col_def in MIGRATION_COLUMNS:
+        if col not in existing:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {col_def}")
+
+
 class AIDatabase:
-    """SQLite storage for AI jobs, SHA-256 deduplication, usage tracking, and polling offset."""
+    """SQLite storage for AI jobs, SHA-256 deduplication, temporary text cache, usage tracking, and polling offset."""
 
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path is not None else ai_config.db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            _migrate_schema(conn)
 
     @contextmanager
     def _connect(self):
@@ -174,6 +210,20 @@ class AIDatabase:
             ).fetchone()
             return _row_to_job(row) if row else None
 
+    def has_output_rel_path(self, output_rel_path: str, *, exclude_sha256: str = "") -> bool:
+        """Case-insensitive check whether another job already owns this relative .ai.md path."""
+        needle = output_rel_path.casefold()
+        if not needle:
+            return False
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT sha256, output_rel_path FROM jobs WHERE output_rel_path != ''"
+            ).fetchall()
+        for row in rows:
+            if row["output_rel_path"].casefold() == needle and row["sha256"] != exclude_sha256:
+                return True
+        return False
+
     def upsert_discovered(
         self,
         *,
@@ -182,6 +232,8 @@ class AIDatabase:
         course_name: str,
         filename: str,
         status: JobStatus,
+        rel_path: str = "",
+        moodle_file_id: str = "",
         detected_mode: str = "notes",
         selected_model: str = "light",
         skip_reason: str = "",
@@ -192,10 +244,14 @@ class AIDatabase:
         est_cost_light: float = 0.0,
         est_cost_strong: float = 0.0,
         warnings: list[str] | tuple[str, ...] = (),
+        cached_file_type: str = "",
+        cached_pages: list[str] | None = None,
+        cached_tabular_context: str = "",
     ) -> tuple[JobRecord, bool]:
         """Insert a file keyed by SHA-256. If already present, return existing record with is_new=False."""
         now = time.time()
         tier = "strong" if selected_model == "strong" else "light"
+        pages_json = json.dumps(cached_pages, ensure_ascii=False) if cached_pages is not None else ""
         with self._connect() as conn:
             existing = conn.execute("SELECT * FROM jobs WHERE sha256 = ?", (sha256,)).fetchone()
             if existing is not None:
@@ -203,19 +259,21 @@ class AIDatabase:
             cur = conn.execute(
                 """
                 INSERT INTO jobs (
-                    sha256, source_path, course_name, filename, status, skip_reason,
-                    detected_mode, selected_mode, selected_model,
+                    sha256, source_path, rel_path, moodle_file_id, course_name, filename,
+                    status, skip_reason, detected_mode, selected_mode, selected_model,
                     page_count, char_count, text_density,
                     est_input_tokens, est_cost_light, est_cost_strong,
-                    warnings_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    warnings_json, cached_file_type, cached_pages_json, cached_tabular_context,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    sha256, source_path, course_name, filename, status.value, skip_reason,
-                    detected_mode, tier,
+                    sha256, source_path, rel_path, moodle_file_id, course_name, filename,
+                    status.value, skip_reason, detected_mode, tier,
                     page_count, char_count, text_density,
                     est_input_tokens, est_cost_light, est_cost_strong,
-                    json.dumps(list(warnings)), now, now,
+                    json.dumps(list(warnings)), cached_file_type, pages_json, cached_tabular_context,
+                    now, now,
                 ),
             )
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -295,17 +353,37 @@ class AIDatabase:
             )
             return cur.rowcount == 1
 
-    def mark_done(self, job_id: int, output_path: str) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE jobs SET status = ?, output_path = ?, last_error = '', updated_at = ? WHERE id = ?",
-                (JobStatus.DONE.value, output_path, time.time(), job_id),
+    def mark_done(
+        self,
+        job_id: int,
+        output_path: str,
+        *,
+        output_rel_path: str = "",
+        keep_cache: bool = False,
+    ) -> None:
+        """Mark job DONE and clear temporary extracted text cache (unless keep_cache for two-step options)."""
+        if keep_cache:
+            sql = (
+                "UPDATE jobs SET status = ?, output_path = ?, output_rel_path = ?, "
+                "last_error = '', updated_at = ? WHERE id = ?"
             )
+            params = (JobStatus.DONE.value, output_path, output_rel_path, time.time(), job_id)
+        else:
+            sql = (
+                "UPDATE jobs SET status = ?, output_path = ?, output_rel_path = ?, "
+                "cached_pages_json = '', cached_tabular_context = '', "
+                "last_error = '', updated_at = ? WHERE id = ?"
+            )
+            params = (JobStatus.DONE.value, output_path, output_rel_path, time.time(), job_id)
+        with self._connect() as conn:
+            conn.execute(sql, params)
 
     def mark_skipped(self, job_id: int, reason: str = "user_skipped") -> None:
+        """Mark job SKIPPED and clear temporary extracted text cache."""
         with self._connect() as conn:
             conn.execute(
-                "UPDATE jobs SET status = ?, skip_reason = ?, updated_at = ? WHERE id = ?",
+                "UPDATE jobs SET status = ?, skip_reason = ?, "
+                "cached_pages_json = '', cached_tabular_context = '', updated_at = ? WHERE id = ?",
                 (JobStatus.SKIPPED.value, reason, time.time(), job_id),
             )
 

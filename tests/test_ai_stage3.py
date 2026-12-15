@@ -366,10 +366,6 @@ class TestPollingCommandsAndSyncIntegration:
         dl = config.download_dir()
         pages = [f"Zadanie {i}. Oblicz wartosc oczekiwana rozkladu dla parametru {i}." for i in range(1, 13)]
         pdf = _make_pdf(dl / "Stats" / "Cwiczenia" / "zestaw_zadan.pdf", ["\n".join(pages[:6]), "\n".join(pages[6:])])
-        # Build doc with explicit line breaks per task by creating a .py/.pdf or testing execute_job via mock extraction
-        database = ai_db.AIDatabase()
-        ingest = service.ingest_new_files([pdf], download_root=dl, db=database)
-        job = ingest.proposed[0]
         full_tasks = "\n\n".join(pages)
         fake_doc = SimpleNamespace(
             path=pdf, file_type="pdf", pages=[full_tasks], text=full_tasks,
@@ -377,6 +373,9 @@ class TestPollingCommandsAndSyncIntegration:
             low_text_warning=False, warnings=[], tabular_context="",
         )
         monkeypatch.setattr(service.extractors, "extract_document", lambda p: fake_doc)
+        database = ai_db.AIDatabase()
+        ingest = service.ingest_new_files([pdf], download_root=dl, db=database)
+        job = ingest.proposed[0]
         client = MockLLMClient()
         res = service.execute_job(job.id, classifier.AnalysisMode.SOLUTIONS, db=database, client=client)
         assert res.status == "done"

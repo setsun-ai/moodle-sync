@@ -312,13 +312,16 @@ def _run(ai_override: bool | None = None) -> int:
         started = time.time()
         ping_healthcheck("/start")
 
+        from .ai import config as ai_config
+
         results = []
-        for key, func in STEPS:
-            name = t(key)
-            print(f"\n--- {name} ---", flush=True)
-            step_fn = (lambda: run_ai_step(ai_override=ai_override)) if (key == "step_ai" and ai_override is not None) else func
-            code, output = run_step(step_fn)
-            results.append((name, code, output))
+        with ai_config.override_enabled(ai_override):
+            for key, func in STEPS:
+                name = t(key)
+                print(f"\n--- {name} ---", flush=True)
+                step_fn = (lambda: run_ai_step(ai_override=ai_override)) if (key == "step_ai" and ai_override is not None) else func
+                code, output = run_step(step_fn)
+                results.append((name, code, output))
 
         state = state_mod.load()  # steps saved their own changes - read them back
         steps = []

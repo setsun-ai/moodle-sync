@@ -2,10 +2,39 @@
 
 from pathlib import Path
 
-from .. import config as core_config, state as state_mod
+from .. import config as core_config, state as state_mod, storage
 from .config import is_enabled, set_enabled
 
 __all__ = ["is_enabled", "set_enabled", "run_sync_step", "run_cli"]
+
+
+def _consume_pending_items(state: dict) -> list[tuple[str, str]]:
+    """Pop queued (moodle_file_id, rel_path) items from state.json (supports legacy last_downloaded_paths)."""
+    items: list[tuple[str, str]] = []
+    seen_paths: set[str] = set()
+    changed = False
+
+    for entry in state.get("ai_pending_files") or []:
+        if isinstance(entry, dict) and entry.get("path"):
+            rel = str(entry["path"])
+            if rel not in seen_paths:
+                seen_paths.add(rel)
+                items.append((str(entry.get("id") or ""), rel))
+    if state.get("ai_pending_files"):
+        state["ai_pending_files"] = []
+        changed = True
+
+    for rel in state.get("last_downloaded_paths") or []:
+        if rel and rel not in seen_paths:
+            seen_paths.add(rel)
+            items.append(("", str(rel)))
+    if state.get("last_downloaded_paths"):
+        state["last_downloaded_paths"] = []
+        changed = True
+
+    if changed:
+        state_mod.save(state)
+    return items
 
 
 def run_sync_step(ai_override: bool | None = None) -> int:
@@ -22,8 +51,8 @@ def run_sync_step(ai_override: bool | None = None) -> int:
 
     database = ai_db.AIDatabase()
 
-    # Process any pending Telegram approvals / replies / /ai commands first (no 24/7 server needed).
-    polled = ai_tg.poll_updates(db=database, timeout=0)
+    # Inside runner.py, step_storage runs immediately after step_ai, so avoid duplicate rclone upload here.
+    polled = ai_tg.poll_updates(db=database, timeout=0, upload_to_cloud=False)
     if polled:
         print(f"[ai] processed {polled} Telegram update(s)")
 
@@ -33,18 +62,21 @@ def run_sync_step(ai_override: bool | None = None) -> int:
         return 2
 
     state = state_mod.load()
-    rel_paths = list(state.get("last_downloaded_paths") or [])
-    if rel_paths:
-        state["last_downloaded_paths"] = []
-        state_mod.save(state)
-
-    if not rel_paths:
+    pending_items = _consume_pending_items(state)
+    if not pending_items:
         print("[ai] no newly downloaded files in this run")
         return 0
 
     root = core_config.download_dir()
-    abs_paths = [root / rel for rel in rel_paths]
-    ingest = service.ingest_new_files(abs_paths, download_root=root, db=database)
+    abs_paths: list[Path] = []
+    file_ids: dict[Path, str] = {}
+    for fid, rel in pending_items:
+        abs_p = (root / rel).resolve()
+        abs_paths.append(abs_p)
+        if fid:
+            file_ids[abs_p] = fid
+
+    ingest = service.ingest_new_files(abs_paths, download_root=root, db=database, file_ids=file_ids)
     sent = ai_tg.send_proposals(ingest, db=database)
     print(
         f"[ai] proposed={len(ingest.proposed)} (sent={sent}), "
@@ -56,7 +88,44 @@ def run_sync_step(ai_override: bool | None = None) -> int:
     return 0
 
 
-def run_cli(action: str, *, path: str = "", dry_run: bool = False, timeout: int = 0) -> int:
+def _dry_run_scan(target_arg: str) -> int:
+    from . import service
+
+    if target_arg:
+        target = Path(target_arg).resolve()
+        scan_paths = service.collect_scan_paths(target)
+        items = service.dry_run_files(scan_paths, download_root=core_config.download_dir())
+        print(service.format_dry_run_report(items))
+        return 0
+
+    dl_root = core_config.download_dir()
+    local_paths = service.collect_scan_paths(dl_root)
+    if local_paths:
+        items = service.dry_run_files(local_paths, download_root=dl_root)
+        print(service.format_dry_run_report(items))
+        return 0
+
+    # KEEP_LOCAL=0 fallback: empty DOWNLOAD_DIR -> inspect state.json metadata without downloading files.
+    downloaded = state_mod.load().get("downloaded", {})
+    state_rel_paths = [str(e["path"]) for e in downloaded.values() if isinstance(e, dict) and e.get("path")]
+    if state_rel_paths:
+        items = service.dry_run_metadata(state_rel_paths)
+        print(service.format_dry_run_report(items, source_label="state.json"))
+        return 0
+
+    # Last fallback when state.json is empty too: rclone lsf (still zero file downloads).
+    if core_config.rclone_remote():
+        remote = storage.remote_files()
+        if remote:
+            items = service.dry_run_metadata(sorted(remote))
+            print(service.format_dry_run_report(items, source_label="rclone lsf"))
+            return 0
+
+    print("AI dry-run: no files found.")
+    return 0
+
+
+def run_cli(action: str, *, path: str = "", scan_dir: str = "", dry_run: bool = False, timeout: int = 0) -> int:
     """Entry point for `python -m moodle_sync ai <status|on|off|scan|poll>`."""
     from . import db as ai_db, service, telegram as ai_tg
 
@@ -80,19 +149,18 @@ def run_cli(action: str, *, path: str = "", dry_run: bool = False, timeout: int 
         return 0
     if action == "poll":
         database = ai_db.AIDatabase()
-        n = ai_tg.poll_updates(db=database, timeout=timeout)
+        n = ai_tg.poll_updates(db=database, timeout=timeout, upload_to_cloud=True)
         print(f"AI poll processed {n} update(s).")
         return 0
     if action == "scan":
-        target = Path(path).resolve() if path else core_config.download_dir()
-        scan_paths = service.collect_scan_paths(target)
+        target_arg = scan_dir or path
         if dry_run:
-            items = service.dry_run_files(scan_paths, download_root=core_config.download_dir())
-            print(service.format_dry_run_report(items))
-            return 0
+            return _dry_run_scan(target_arg)
         if not is_enabled():
             print("AI module is disabled (AI_ENABLED=0). Use --dry-run or enable with: python -m moodle_sync ai on")
             return 2
+        target = Path(target_arg).resolve() if target_arg else core_config.download_dir()
+        scan_paths = service.collect_scan_paths(target)
         database = ai_db.AIDatabase()
         ingest = service.ingest_new_files(scan_paths, download_root=core_config.download_dir(), db=database)
         sent = ai_tg.send_proposals(ingest, db=database)

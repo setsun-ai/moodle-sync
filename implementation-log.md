@@ -73,3 +73,22 @@ Nowy, opcjonalny podpakiet `moodle_sync/ai/` odizolowany od rdzenia (domyślnie 
   - `moodle_sync/interactive.py`: obsługa `/ai [on|off|status]`, callbacków `ai:*` (bez podwójnego `answerCallbackQuery`) i Reply na karty AI w działającym bocie 24/7.
   - `moodle_sync/notify.py`, `moodle_sync/i18n.py`, `.env.example`: `send_telegram_html_id`, tłumaczenia `step_ai` (`pl`/`en`), dokumentacja zmiennych `AI_*`.
 - Weryfikacja: `.venv/bin/python -m pytest -q` -> **822 passed** (+66 nowych testów łącznie w Etapach 1–3), `.venv/bin/ruff check .` -> **0 błędów**.
+
+### Poprawki spójności cyklu życia pliku (`KEEP_LOCAL=0`, `relocate`, `rclone`, kolejka, dry-run, backup SQLite) — zakończone
+- **Cache tekstu i metryczek w `ai_state.db` + fallback `rclone copyto` po `relocate()`** ([db.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/db.py), [service.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/service.py)):
+  - Dodano kolumny `rel_path`, `moodle_file_id`, `output_rel_path`, `cached_file_type`, `cached_pages_json`, `cached_tabular_context` z automatyczną migracją istniejącej bazy (`_migrate_schema`).
+  - `ingest_new_files()` buforuje strony i metryczkę tabelaryczną z Etapu 0, więc przy `KEEP_LOCAL=0` działają zarówno przyciski zatwierdzenia, jak i `Reply` (zakres stron / zdejmowanie flagi `oversized`).
+  - `mark_done()` i `mark_skipped()` natychmiast czyszczą `cached_pages_json` i `cached_tabular_context` (z wyjątkiem kroku 1 `options`, gdzie cache zostaje do kroku 2 `workflow`), żeby nie pompować rozmiaru bazy i backupu.
+  - `load_document_for_job()` przed fallbackiem `storage.rclone("copyto", ...)` sprawdza aktualny `rel_path` po `moodle_file_id` w `state.json` (obsługa wcześniejszego `files.relocate()`).
+- **Bezpieczna wysyłka załącznika `.ai.md`, kolizje przez SQLite i natychmiastowy upload na Drive** ([service.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/service.py), [telegram.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/telegram.py)):
+  - Załącznik `.ai.md` wysyłany jest na Telegrama najpierw z bezpiecznego katalogu tymczasowego poza `DOWNLOAD_DIR` (zero wyścigu z równoległym `rclone move`).
+  - Kolizje nazw wykrywane są w `ai_state.db` (`has_output_rel_path`), więc działają także po usunięciu lokalnej kopii przy `KEEP_LOCAL=0`.
+  - Przy wywołaniu z `telegram_bot.py` lub `ai poll` (`upload_to_cloud=True`) plik `.ai.md` jest od razu wysyłany na Drive przez `storage.rclone("copyto", ...)` i usuwany lokalnie, gdy `KEEP_LOCAL=0`.
+- **Bezpieczna kolejka nowych plików** ([files.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/files.py), [config.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/config.py), [runner.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/runner.py)):
+  - `files.run()` dopisuje wpisy do `state["ai_pending_files"]` po każdym pobranym pliku tylko gdy moduł AI jest włączony (z obsługą kontekstowego `override_enabled` dla `run --ai` / `--no-ai`) i nie zeruje kolejki przy przebiegu z 0 nowych plików.
+  - `set_enabled(True)` (`/ai on` / `ai on`) czyści stare zaległe wpisy kolejki, żeby włączenie po przerwie nie zalało Telegrama.
+- **Dry-run przy `KEEP_LOCAL=0`** ([__init__.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/ai/__init__.py), [__main__.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/__main__.py)):
+  - `ai scan --dry-run` (z opcjonalnym `--dir PATH`) przy pustym `DOWNLOAD_DIR` analizuje listę ze `state.json`, a jeśli ta też pusta — z `storage.remote_files()` (`rclone lsf`), raportując filtr kursów i auto-skip bez pobierania plików i bez wywołań API.
+- **Spójny backup i restore `ai_state.db`** ([storage.py](file:///home/nekki/Github/tools/moodle-sync/moodle_sync/storage.py)):
+  - `backup_state()` robi spójną migawkę SQLite (`Connection.backup`) i wysyła `ai_state.db` obok JSON-ów; `restore()` weryfikuje ją przez `PRAGMA quick_check`.
+- Weryfikacja: `.venv/bin/python -m pytest -q` -> **829 passed** (+7 nowych testów w `tests/test_ai_lifecycle.py`), `.venv/bin/ruff check .` -> **0 błędów**.

@@ -23,6 +23,7 @@ import json
 import os
 import posixpath
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from collections import Counter
@@ -368,8 +369,59 @@ def show_stale(found: dict, hint: bool = False) -> None:
         print("\n" + t("cleanup_hint"))
 
 
+def _backup_ai_db() -> None:
+    """Create a consistent SQLite snapshot of ai_state.db and copy it to the cloud backup folder."""
+    db_path = config.AI_DB_FILE
+    if not db_path.exists():
+        return
+    tmp = db_path.with_name(db_path.name + ".bak")
+    try:
+        src = sqlite3.connect(db_path, timeout=30.0)
+        dst = sqlite3.connect(tmp)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        dest = f"{config.rclone_remote()}:{config.state_backup_dest()}/{db_path.name}"
+        if rclone("copyto", str(tmp), dest, "-q", quiet=True) != 0:
+            print(t("storage_backup_failed", name=db_path.name))
+    except sqlite3.Error as e:
+        print(t("storage_backup_failed", name=f"{db_path.name} ({e})"))
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _restore_ai_db(force: bool) -> int:
+    """Restore ai_state.db from cloud backup if present and valid SQLite. Returns 1 if restored else 0."""
+    db_path = config.AI_DB_FILE
+    if db_path.exists() and not force:
+        print(t("restore_exists", name=db_path.name))
+        return 0
+    tmp = db_path.with_name(db_path.name + ".restoring")
+    source = f"{config.rclone_remote()}:{config.state_backup_dest()}/{db_path.name}"
+    if rclone("copyto", source, str(tmp), "-q", quiet=True) != 0 or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        return 0
+    try:
+        conn = sqlite3.connect(tmp)
+        try:
+            check = conn.execute("PRAGMA quick_check").fetchone()
+            if not check or check[0] != "ok":
+                raise sqlite3.DatabaseError("quick_check failed")
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        tmp.unlink(missing_ok=True)
+        print(t("restore_invalid", name=db_path.name))
+        return 0
+    os.replace(tmp, db_path)
+    print(t("restore_done", name=db_path.name))
+    return 1
+
+
 def backup_state() -> None:
-    """Copy state.json (+ courses config and per-course settings) to the cloud.
+    """Copy state.json (+ courses config, per-course settings and ai_state.db) to the cloud.
 
     No authentication credentials (.env, tokens), but state.json holds private Moodle data such as grades.
     """
@@ -379,6 +431,7 @@ def backup_state() -> None:
             dest = f"{config.rclone_remote()}:{config.state_backup_dest()}/{name}"
             if rclone("copyto", str(path), dest, "-q", quiet=True) != 0:
                 print(t("storage_backup_failed", name=name))
+    _backup_ai_db()
 
 
 def restore(force: bool = False) -> int:
@@ -418,6 +471,7 @@ def restore(force: bool = False) -> int:
             os.replace(tmp, path)
             restored += 1
             print(t("restore_done", name=name))
+        restored += _restore_ai_db(force)
     if (config.DATA_DIR / "state.json").exists():
         n = sum(1 for e in state_mod.load().get("downloaded", {}).values() if e.get("path"))
         print(t("restore_state_files", n=n))

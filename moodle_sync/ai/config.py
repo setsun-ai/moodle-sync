@@ -1,9 +1,12 @@
 """Configuration for the optional AI analysis module (all values read dynamically from .env / env)."""
 
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
-from .. import config as core_config
+from .. import config as core_config, state as state_mod
+
+_CLI_OVERRIDE: bool | None = None
 
 DEFAULT_MODEL_LIGHT = "claude-haiku-4-5"
 DEFAULT_MODEL_STRONG = "claude-sonnet-4-5"
@@ -21,16 +24,41 @@ MODEL_PRICING_BY_FAMILY: dict[str, tuple[float, float]] = {
 }
 
 
+@contextmanager
+def override_enabled(cli_override: bool | None):
+    """Temporarily apply a CLI --ai / --no-ai override for the duration of a sync run."""
+    global _CLI_OVERRIDE
+    previous = _CLI_OVERRIDE
+    _CLI_OVERRIDE = cli_override
+    try:
+        yield
+    finally:
+        _CLI_OVERRIDE = previous
+
+
 def is_enabled(cli_override: bool | None = None) -> bool:
-    """Global AI toggle: CLI flag takes priority over AI_ENABLED in .env (default OFF)."""
+    """Global AI toggle: explicit override -> active runner override -> AI_ENABLED in .env (default OFF)."""
     if cli_override is not None:
         return bool(cli_override)
+    if _CLI_OVERRIDE is not None:
+        return bool(_CLI_OVERRIDE)
     return core_config.env_bool("AI_ENABLED", False)
 
 
 def set_enabled(enabled: bool) -> None:
-    """Persist AI_ENABLED=1|0 in .env and os.environ."""
+    """Persist AI_ENABLED=1|0 in .env; when enabling, drop stale pending queue so old files don't flood Telegram."""
     core_config.set_env_var("AI_ENABLED", "1" if enabled else "0")
+    if enabled and core_config.STATE_FILE.exists():
+        st = state_mod.load()
+        changed = False
+        if st.get("ai_pending_files"):
+            st["ai_pending_files"] = []
+            changed = True
+        if st.get("last_downloaded_paths"):
+            st["last_downloaded_paths"] = []
+            changed = True
+        if changed:
+            state_mod.save(st)
 
 
 def _parse_csv_list(key: str) -> list[str]:

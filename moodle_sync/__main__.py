@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("ai_action", choices=["status", "on", "off", "scan", "poll"],
                    help="status | on | off | scan | poll")
     p.add_argument("path", nargs="?", default="", help="with scan: file or folder to inspect (default: DOWNLOAD_DIR)")
+    p.add_argument("--dir", dest="scan_dir", default="", help="with scan: explicit local folder to inspect")
     p.add_argument("--dry-run", action="store_true", help="with scan: local Stage 0 & cost estimate only (no network)")
     p.add_argument("--timeout", type=int, default=0, help="with poll: Telegram getUpdates timeout in seconds")
 
@@ -134,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         return run(log_file=args.log_file, ai_override=args.ai_override)
     if cmd == "ai":
         from .ai import run_cli
-        return run_cli(args.ai_action, path=args.path, dry_run=args.dry_run, timeout=args.timeout)
+        return run_cli(args.ai_action, path=args.path, scan_dir=args.scan_dir, dry_run=args.dry_run, timeout=args.timeout)
     if cmd == "download":
         from .files import run
         return run(dry_run=args.dry_run, limit=args.limit, baseline=args.baseline, reorganize=args.reorganize,
