@@ -391,6 +391,22 @@ def _format_done_message(res: service.ExecutionResult, mode: classifier.Analysis
     return "\n".join(lines), buttons
 
 
+def _non_done_result_message(res: service.ExecutionResult) -> str:
+    filename = res.job.filename if res.job else "?"
+    if res.status == "already_processed":
+        return t("ai_res_already", name=_esc(filename))
+    if res.status == "rate_limited":
+        return t("ai_res_rate_limit", name=_esc(filename))
+    if res.status == "daily_limit_blocked":
+        spec = ai_config.provider_spec(res.provider or None)
+        return t("ai_res_daily_limit", used=res.daily_used, limit=res.daily_limit, provider=_esc(spec.label))
+    if res.status == "oversized":
+        return f"🛑 <b>{_esc(filename)}</b>\n{_esc(res.error)}"
+    if res.status == "budget_blocked":
+        return t("ai_res_budget", spent=res.spent_usd, budget=res.budget_usd, name=_esc(filename))
+    return t("ai_res_error", name=_esc(filename), error=_esc(res.error))
+
+
 def _send_result_to_telegram(
     res: service.ExecutionResult,
     chat_id: str,
@@ -398,35 +414,12 @@ def _send_result_to_telegram(
     *,
     db: ai_db.AIDatabase | None = None,
 ) -> None:
-    job = res.job
-    filename = job.filename if job else "?"
-    course = job.course_name if job else "?"
-
-    if res.status == "already_processed":
-        notify.send_telegram_html_id(t("ai_res_already", name=_esc(filename)), chat_id=chat_id)
-        return
-    if res.status == "rate_limited":
-        notify.send_telegram_html_id(t("ai_res_rate_limit", name=_esc(filename)), chat_id=chat_id)
-        return
-    if res.status == "daily_limit_blocked":
-        spec = ai_config.provider_spec(res.provider or None)
-        notify.send_telegram_html_id(
-            t("ai_res_daily_limit", used=res.daily_used, limit=res.daily_limit, provider=_esc(spec.label)),
-            chat_id=chat_id,
-        )
-        return
-    if res.status == "oversized":
-        notify.send_telegram_html_id(f"🛑 <b>{_esc(filename)}</b>\n{_esc(res.error)}", chat_id=chat_id)
-        return
-    if res.status == "budget_blocked":
-        notify.send_telegram_html_id(
-            t("ai_res_budget", spent=res.spent_usd, budget=res.budget_usd, name=_esc(filename)), chat_id=chat_id,
-        )
-        return
     if res.status != "done" or res.output_path is None:
-        notify.send_telegram_html_id(t("ai_res_error", name=_esc(filename), error=_esc(res.error)), chat_id=chat_id)
+        notify.send_telegram_html_id(_non_done_result_message(res), chat_id=chat_id)
         return
 
+    job = res.job
+    course = job.course_name if job else "?"
     text, buttons = _format_done_message(res, mode)
     mid = notify.send_telegram_html_id(text, chat_id=chat_id, buttons=buttons)
     if mode == classifier.AnalysisMode.OPTIONS and job is not None and db is not None and mid and mid > 0:

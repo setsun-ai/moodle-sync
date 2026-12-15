@@ -59,6 +59,33 @@ Pełna instrukcja: **[Pierwsze kroki](docs/pl/getting-started.md)**.
 | komputer włączony w ciągu dnia | [automatycznie co 30 min](docs/pl/running.md#automatycznie-na-komputerze) (Harmonogram zadań Windows / macOS / Linux) |
 | Raspberry Pi albo serwer domowy | [24/7 co 15 min + bot Telegram](docs/pl/raspberry-pi.md) |
 
+## Opcjonalny asystent AI (wielu dostawców)
+
+Domyślnie wyłączony (`AI_ENABLED=0`). Po włączeniu (`/menu` → **🧠 AI**) nowo pobrane materiały są lokalnie filtrowane za darmo (deduplikacja SHA-256, auto-skip, szacowanie tokenów i kosztu) i trafiają na Telegrama jako karty propozycji — wywołanie API następuje dopiero po Twoim kliknięciu. Dostawcę możesz przełączać w menu **🔌 Dostawca ▸** albo dopisać 2–3 linijki do `.env`:
+
+```env
+# Gemini (domyślnie tryb darmowego tieru)
+GEMINI_API_KEY=AIza...
+AI_DAILY_LIMIT=20
+
+# Anthropic (Claude)
+ANTHROPIC_API_KEY=sk-ant-...
+AI_BUDGET_USD=3.50
+
+# OpenAI
+OPENAI_API_KEY=sk-...
+OPENAI_BUDGET_USD=5.00
+
+# OpenRouter
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_BUDGET_USD=5.00
+
+# Ollama (lokalnie za darmo, bez klucza API)
+AI_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434/v1
+OLLAMA_FAST_MODEL=llama3.2
+```
+
 ## Dokumentacja
 
 | | |

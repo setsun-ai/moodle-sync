@@ -61,6 +61,33 @@ Full walk-through: **[Getting started](docs/en/getting-started.md)**.
 | a computer that's on during the day | [automatic sync every 30 min](docs/en/running.md#automatically-on-your-computer) (Windows Task Scheduler / macOS / Linux) |
 | a Raspberry Pi or home server | [24/7 every 15 min + Telegram bot](docs/en/raspberry-pi.md) |
 
+## Optional AI study assistant (multi-provider)
+
+Off by default (`AI_ENABLED=0`). When enabled (`/menu` → **🧠 AI**), newly downloaded materials are filtered locally for free (SHA-256 dedup, auto-skip, token/cost estimate) and sent as Telegram proposal cards — no API call happens until you tap a button. Switch providers in one tap under **🔌 Provider ▸**, or add a 2–3 line block to `.env`:
+
+```env
+# Gemini (free tier by default)
+GEMINI_API_KEY=AIza...
+AI_DAILY_LIMIT=20
+
+# Anthropic (Claude)
+ANTHROPIC_API_KEY=sk-ant-...
+AI_BUDGET_USD=3.50
+
+# OpenAI
+OPENAI_API_KEY=sk-...
+OPENAI_BUDGET_USD=5.00
+
+# OpenRouter
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_BUDGET_USD=5.00
+
+# Ollama (local & free, no API key needed)
+AI_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434/v1
+OLLAMA_FAST_MODEL=llama3.2
+```
+
 ## Documentation
 
 | | |
