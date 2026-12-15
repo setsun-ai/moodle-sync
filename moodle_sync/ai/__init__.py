@@ -8,31 +8,26 @@ from .config import is_enabled, set_enabled
 __all__ = ["is_enabled", "set_enabled", "run_sync_step", "run_cli"]
 
 
+def _collect_pending_entries(state: dict) -> list[tuple[str, str]]:
+    items: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for entry in state.get("ai_pending_files") or []:
+        if isinstance(entry, dict) and entry.get("path") and entry["path"] not in seen:
+            seen.add(entry["path"])
+            items.append((str(entry.get("id") or ""), str(entry["path"])))
+    for rel in state.get("last_downloaded_paths") or []:
+        if rel and rel not in seen:
+            seen.add(rel)
+            items.append(("", str(rel)))
+    return items
+
+
 def _consume_pending_items(state: dict) -> list[tuple[str, str]]:
     """Pop queued (moodle_file_id, rel_path) items from state.json (supports legacy last_downloaded_paths)."""
-    items: list[tuple[str, str]] = []
-    seen_paths: set[str] = set()
-    changed = False
-
-    for entry in state.get("ai_pending_files") or []:
-        if isinstance(entry, dict) and entry.get("path"):
-            rel = str(entry["path"])
-            if rel not in seen_paths:
-                seen_paths.add(rel)
-                items.append((str(entry.get("id") or ""), rel))
-    if state.get("ai_pending_files"):
+    items = _collect_pending_entries(state)
+    if state.get("ai_pending_files") or state.get("last_downloaded_paths"):
         state["ai_pending_files"] = []
-        changed = True
-
-    for rel in state.get("last_downloaded_paths") or []:
-        if rel and rel not in seen_paths:
-            seen_paths.add(rel)
-            items.append(("", str(rel)))
-    if state.get("last_downloaded_paths"):
         state["last_downloaded_paths"] = []
-        changed = True
-
-    if changed:
         state_mod.save(state)
     return items
 
@@ -136,9 +131,42 @@ def _dry_run_scan(target_arg: str) -> int:
     return 0
 
 
+def _cmd_status() -> int:
+    from . import config as ai_config, db as ai_db
+
+    summary = ai_db.AIDatabase().usage_summary()
+    print(f"AI enabled: {'ON' if is_enabled() else 'OFF'}")
+    print(f"Budget: ${summary['spent_usd']:.4f} / ${ai_config.budget_usd():.2f}")
+    print(f"API calls: {summary['calls']} ({summary['input_tokens']} in / {summary['output_tokens']} out)")
+    print(f"Jobs by status: {summary['jobs_by_status']}")
+    return 0
+
+
+def _cmd_scan(target_arg: str, dry_run: bool) -> int:
+    from . import db as ai_db, service, telegram as ai_tg
+
+    if dry_run:
+        return _dry_run_scan(target_arg)
+    if not is_enabled():
+        print("AI module is disabled (AI_ENABLED=0). Use --dry-run or enable with: python -m moodle_sync ai on")
+        return 2
+    target = Path(target_arg).resolve() if target_arg else core_config.download_dir()
+    scan_paths = service.collect_scan_paths(target)
+    database = ai_db.AIDatabase()
+    scan_root = _scan_root_for(target) if target_arg else core_config.download_dir()
+    ingest = service.ingest_new_files(scan_paths, download_root=scan_root, db=database)
+    sent = ai_tg.send_proposals(ingest, db=database)
+    print(
+        f"AI scan: proposed={len(ingest.proposed)} (sent={sent}), "
+        f"auto_skipped={ingest.auto_skipped}, duplicates={ingest.duplicates}, "
+        f"course_filtered={ingest.course_filtered}"
+    )
+    return 0
+
+
 def run_cli(action: str, *, path: str = "", scan_dir: str = "", dry_run: bool = False, timeout: int = 0) -> int:
     """Entry point for `python -m moodle_sync ai <status|on|off|scan|poll>`."""
-    from . import db as ai_db, service, telegram as ai_tg
+    from . import db as ai_db, telegram as ai_tg
 
     if action == "on":
         set_enabled(True)
@@ -149,37 +177,11 @@ def run_cli(action: str, *, path: str = "", scan_dir: str = "", dry_run: bool = 
         print("AI module disabled (AI_ENABLED=0).")
         return 0
     if action == "status":
-        database = ai_db.AIDatabase()
-        summary = database.usage_summary()
-        from . import config as ai_config
-
-        print(f"AI enabled: {'ON' if is_enabled() else 'OFF'}")
-        print(f"Budget: ${summary['spent_usd']:.4f} / ${ai_config.budget_usd():.2f}")
-        print(f"API calls: {summary['calls']} ({summary['input_tokens']} in / {summary['output_tokens']} out)")
-        print(f"Jobs by status: {summary['jobs_by_status']}")
-        return 0
+        return _cmd_status()
     if action == "poll":
-        database = ai_db.AIDatabase()
-        n = ai_tg.poll_updates(db=database, timeout=timeout, upload_to_cloud=True)
+        n = ai_tg.poll_updates(db=ai_db.AIDatabase(), timeout=timeout, upload_to_cloud=True)
         print(f"AI poll processed {n} update(s).")
         return 0
     if action == "scan":
-        target_arg = scan_dir or path
-        if dry_run:
-            return _dry_run_scan(target_arg)
-        if not is_enabled():
-            print("AI module is disabled (AI_ENABLED=0). Use --dry-run or enable with: python -m moodle_sync ai on")
-            return 2
-        target = Path(target_arg).resolve() if target_arg else core_config.download_dir()
-        scan_paths = service.collect_scan_paths(target)
-        database = ai_db.AIDatabase()
-        scan_root = _scan_root_for(target) if target_arg else core_config.download_dir()
-        ingest = service.ingest_new_files(scan_paths, download_root=scan_root, db=database)
-        sent = ai_tg.send_proposals(ingest, db=database)
-        print(
-            f"AI scan: proposed={len(ingest.proposed)} (sent={sent}), "
-            f"auto_skipped={ingest.auto_skipped}, duplicates={ingest.duplicates}, "
-            f"course_filtered={ingest.course_filtered}"
-        )
-        return 0
+        return _cmd_scan(scan_dir or path, dry_run)
     return 2

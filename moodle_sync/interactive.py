@@ -144,31 +144,34 @@ def _handle_ai_command(chat: str, args: list[str]) -> None:
     show_ai_menu(chat)
 
 
+def _ai_moodle_course_names() -> list[str]:
+    from .files import course_display_name
+
+    try:
+        cfg = config.load_courses_config()
+        return [course_display_name(c["fullname"], cfg) for c in courseprefs.active(moodle.my_courses())]
+    except Exception:
+        return []
+
+
 def _ai_known_courses() -> list[str]:
     """Collect active course names for the AI filter screen, falling back safely if Moodle is unavailable."""
     from .ai import config as ai_config, db as ai_db, filters as ai_filters
-    from .files import course_display_name
 
-    names: dict[str, str] = {}
-    try:
-        cfg = config.load_courses_config()
-        for course in courseprefs.active(moodle.my_courses()):
-            label = course_display_name(course["fullname"], cfg)
-            names.setdefault(label.casefold(), label)
-    except Exception:
-        pass
-    for entry in state_mod.load().get("downloaded", {}).values():
-        if isinstance(entry, dict) and entry.get("path"):
-            label = ai_filters.infer_course_name(entry["path"])
-            if label != "General":
-                names.setdefault(label.casefold(), label)
+    candidates = list(_ai_moodle_course_names())
+    candidates += [
+        ai_filters.infer_course_name(e["path"])
+        for e in state_mod.load().get("downloaded", {}).values()
+        if isinstance(e, dict) and e.get("path")
+    ]
     if config.AI_DB_FILE.exists():
-        for job in ai_db.AIDatabase().list_jobs(limit=200):
-            if job.course_name and job.course_name != "General":
-                names.setdefault(job.course_name.casefold(), job.course_name)
-    for entry in (*ai_config.course_whitelist(), *ai_config.course_blacklist()):
-        names.setdefault(entry.casefold(), entry)
-    return sorted(names.values(), key=str.casefold)
+        candidates += [job.course_name for job in ai_db.AIDatabase().list_jobs(limit=200) if job.course_name]
+    candidates += [*ai_config.course_whitelist(), *ai_config.course_blacklist()]
+    unique: dict[str, str] = {}
+    for label in candidates:
+        if label and label != "General":
+            unique.setdefault(label.casefold(), label)
+    return sorted(unique.values(), key=str.casefold)
 
 
 def show_ai_menu(chat: str, message_id: int | None = None) -> None:

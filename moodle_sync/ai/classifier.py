@@ -128,6 +128,20 @@ def _detect_mode(doc: ExtractedDocument, course_name: str, task_count: int) -> A
     return AnalysisMode.NOTES
 
 
+def _collect_warnings(
+    base_warnings: list[str], mode: AnalysisMode, oversized: bool, task_count: int, multi_topic: bool,
+) -> tuple[str, ...]:
+    warnings = list(base_warnings)
+    for flag, label in (
+        (oversized, "oversized"),
+        (mode == AnalysisMode.SOLUTIONS and task_count >= MANY_TASKS_THRESHOLD, "many_tasks"),
+        (multi_topic, "multi_topic"),
+    ):
+        if flag and label not in warnings:
+            warnings.append(label)
+    return tuple(warnings)
+
+
 def classify_document(
     doc: ExtractedDocument,
     course_name: str = "",
@@ -147,30 +161,20 @@ def classify_document(
     mode = _detect_mode(doc, course_name, task_count)
     multi_topic = mode == AnalysisMode.WORKFLOW and detect_multi_topic_brief(doc.text)
     oversized = (doc.file_type in ("pdf", "pptx") and doc.page_count > page_limit) or (doc.char_count > char_limit)
-
-    warnings = list(doc.warnings)
-    if oversized and "oversized" not in warnings:
-        warnings.append("oversized")
-    if mode == AnalysisMode.SOLUTIONS and task_count >= MANY_TASKS_THRESHOLD and "many_tasks" not in warnings:
-        warnings.append("many_tasks")
-    if multi_topic and "multi_topic" not in warnings:
-        warnings.append("multi_topic")
+    warnings = _collect_warnings(doc.warnings, mode, oversized, task_count, multi_topic)
 
     full_input = doc.text + ("\n\n" + doc.tabular_context if doc.tabular_context else "")
     est_in = estimate_tokens(full_input)
     est_out = ESTIMATED_OUTPUT_TOKENS[mode]
-    cost_light = estimate_cost_usd(est_in, est_out, m_light)
-    cost_strong = estimate_cost_usd(est_in, est_out, m_strong)
-
     return ClassificationResult(
         mode=mode,
         default_model_tier=MODE_DEFAULT_TIER[mode],
         has_multiple_topics=multi_topic,
         estimated_task_count=task_count,
         oversized=oversized,
-        warnings=tuple(warnings),
+        warnings=warnings,
         est_input_tokens=est_in,
         est_output_tokens=est_out,
-        est_cost_light=cost_light,
-        est_cost_strong=cost_strong,
+        est_cost_light=estimate_cost_usd(est_in, est_out, m_light),
+        est_cost_strong=estimate_cost_usd(est_in, est_out, m_strong),
     )

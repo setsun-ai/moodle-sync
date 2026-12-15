@@ -259,6 +259,29 @@ def _send_attachment_from_temp(filename: str, content: str, caption: str, chat_i
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _format_done_message(res: service.ExecutionResult, mode: classifier.AnalysisMode) -> tuple[str, list | None]:
+    job = res.job
+    filename = job.filename if job else "?"
+    course = job.course_name if job else "?"
+    remaining = max(0.0, res.budget_usd - res.spent_usd)
+    tldr_lines = "\n".join(f"• {_esc(b)}" for b in res.tldr) if res.tldr else "• (.ai.md)"
+    lines = [
+        f"✅ <b>{_esc(_mode_label(mode.value))}: {_esc(filename)}</b>",
+        f"📘 {_esc(course)} · <code>{_esc(res.model)}</code>",
+        "",
+        "<b>TL;DR:</b>",
+        tldr_lines,
+        "",
+        t("ai_res_cost", cost=res.cost_usd, in_tok=res.input_tokens, out_tok=res.output_tokens,
+          spent=res.spent_usd, budget=res.budget_usd, remaining=remaining),
+    ]
+    buttons = None
+    if mode == classifier.AnalysisMode.OPTIONS and job is not None:
+        lines.append(t("ai_res_options_hint"))
+        buttons = [[(t("ai_btn_full_workflow"), f"ai:w2:{job.id}")]]
+    return "\n".join(lines), buttons
+
+
 def _send_result_to_telegram(
     res: service.ExecutionResult,
     chat_id: str,
@@ -278,32 +301,15 @@ def _send_result_to_telegram(
         return
     if res.status == "budget_blocked":
         notify.send_telegram_html_id(
-            t("ai_res_budget", spent=res.spent_usd, budget=res.budget_usd, name=_esc(filename)),
-            chat_id=chat_id,
+            t("ai_res_budget", spent=res.spent_usd, budget=res.budget_usd, name=_esc(filename)), chat_id=chat_id,
         )
         return
     if res.status != "done" or res.output_path is None:
         notify.send_telegram_html_id(t("ai_res_error", name=_esc(filename), error=_esc(res.error)), chat_id=chat_id)
         return
 
-    remaining = max(0.0, res.budget_usd - res.spent_usd)
-    tldr_lines = "\n".join(f"• {_esc(b)}" for b in res.tldr) if res.tldr else "• (.ai.md)"
-    msg_lines = [
-        f"✅ <b>{_esc(_mode_label(mode.value))}: {_esc(filename)}</b>",
-        f"📘 {_esc(course)} · <code>{_esc(res.model)}</code>",
-        "",
-        "<b>TL;DR:</b>",
-        tldr_lines,
-        "",
-        t("ai_res_cost", cost=res.cost_usd, in_tok=res.input_tokens, out_tok=res.output_tokens,
-          spent=res.spent_usd, budget=res.budget_usd, remaining=remaining),
-    ]
-    buttons = None
-    if mode == classifier.AnalysisMode.OPTIONS and job is not None:
-        msg_lines.append(t("ai_res_options_hint"))
-        buttons = [[(t("ai_btn_full_workflow"), f"ai:w2:{job.id}")]]
-
-    mid = notify.send_telegram_html_id("\n".join(msg_lines), chat_id=chat_id, buttons=buttons)
+    text, buttons = _format_done_message(res, mode)
+    mid = notify.send_telegram_html_id(text, chat_id=chat_id, buttons=buttons)
     if mode == classifier.AnalysisMode.OPTIONS and job is not None and db is not None and mid and mid > 0:
         db.set_telegram_message_id(job.id, mid)
 
@@ -350,6 +356,31 @@ def _resolve_execution_mode(action: str, job: ai_db.JobRecord) -> tuple[classifi
     return None
 
 
+def _parse_job_callback(data: str) -> tuple[str, int] | None:
+    parts = data.split(":")
+    if len(parts) == 3 and parts[0] == "ai" and parts[2].isdigit():
+        return parts[1], int(parts[2])
+    return None
+
+
+def _execute_job_callback(
+    database: ai_db.AIDatabase, job: ai_db.JobRecord, action: str,
+    chat_id: str, client: llm.LLMClient | None, upload_to_cloud: bool,
+) -> None:
+    resolved = _resolve_execution_mode(action, job)
+    if resolved is None:
+        return
+    mode, allow_rerun = resolved
+    res = service.execute_job(
+        job.id, mode, db=database, client=client, allow_rerun_from_done=allow_rerun, write_output=False,
+    )
+    _send_result_to_telegram(res, chat_id, mode, db=database)
+    if res.status == "done" and res.output_path is not None:
+        service.persist_and_upload_output(
+            res.output_path, res.output_rel_path, res.markdown_content, upload_to_cloud=upload_to_cloud,
+        )
+
+
 def handle_callback(
     callback_query: dict,
     chat_id: str,
@@ -363,44 +394,35 @@ def handle_callback(
     data = str(callback_query.get("data") or "")
     if not data.startswith("ai:"):
         return False
-
-    cq_id = callback_query.get("id")
-    if answer_callback and cq_id:
+    if answer_callback and (cq_id := callback_query.get("id")):
         _tg_post("answerCallbackQuery", callback_query_id=cq_id)
-
-    parts = data.split(":")
-    if len(parts) != 3 or not parts[2].isdigit():
+    parsed = _parse_job_callback(data)
+    if parsed is None:
         return True
-    action, job_id = parts[1], int(parts[2])
+    action, job_id = parsed
     database = db or ai_db.AIDatabase()
     job = database.get_job(job_id)
-    message_id = (callback_query.get("message") or {}).get("message_id")
-
     if job is None:
         notify.send_telegram_html_id(t("ai_res_not_found", id=job_id), chat_id=chat_id)
         return True
-
+    message_id = (callback_query.get("message") or {}).get("message_id")
     if action in ("ml", "ms"):
         _switch_model_callback(database, job, "light" if action == "ml" else "strong", chat_id, message_id)
-        return True
-    if action == "k":
+    elif action == "k":
         _skip_job_callback(database, job, chat_id, message_id)
-        return True
-
-    resolved = _resolve_execution_mode(action, job)
-    if resolved is None:
-        return True
-    mode, allow_rerun = resolved
-
-    res = service.execute_job(
-        job.id, mode, db=database, client=client, allow_rerun_from_done=allow_rerun, write_output=False,
-    )
-    _send_result_to_telegram(res, chat_id, mode, db=database)
-    if res.status == "done" and res.output_path is not None:
-        service.persist_and_upload_output(
-            res.output_path, res.output_rel_path, res.markdown_content, upload_to_cloud=upload_to_cloud,
-        )
+    else:
+        _execute_job_callback(database, job, action, chat_id, client, upload_to_cloud)
     return True
+
+
+def _recompute_refinement(
+    job: ai_db.JobRecord, parsed: ParsedReply,
+) -> tuple[extractors.ExtractedDocument, classifier.ClassificationResult]:
+    doc = service.load_document_for_job(job)
+    effective_range = parsed.page_range or job.page_range
+    if effective_range:
+        doc = extractors.slice_document_pages(doc, effective_range)
+    return doc, classifier.classify_document(doc, job.course_name)
 
 
 def handle_reply(msg: dict, chat_id: str, *, db: ai_db.AIDatabase | None = None) -> bool:
@@ -412,38 +434,28 @@ def handle_reply(msg: dict, chat_id: str, *, db: ai_db.AIDatabase | None = None)
     job = database.get_by_telegram_message_id(int(reply_to["message_id"]))
     if job is None:
         return False
-
     text = str(msg.get("text") or "").strip()
     if not text:
         return True
     parsed = parse_reply_instruction(text)
-
     try:
-        doc = service.load_document_for_job(job)
-        effective_range = parsed.page_range or job.page_range
-        if effective_range:
-            doc = extractors.slice_document_pages(doc, effective_range)
-        cls = classifier.classify_document(doc, job.course_name)
+        doc, cls = _recompute_refinement(job, parsed)
     except (extractors.ExtractionError, ValueError) as e:
         notify.send_telegram_html_id(t("ai_reply_bad_range", error=_esc(e)), chat_id=chat_id)
         return True
 
     updated = database.update_refinement(
         job.id,
-        page_range=parsed.page_range if parsed.page_range else job.page_range,
+        page_range=parsed.page_range or job.page_range,
         custom_instruction=parsed.custom_instruction,
-        page_count=doc.page_count,
-        char_count=doc.char_count,
-        est_input_tokens=cls.est_input_tokens,
-        est_cost_light=cls.est_cost_light,
-        est_cost_strong=cls.est_cost_strong,
-        warnings=list(cls.warnings),
+        page_count=doc.page_count, char_count=doc.char_count,
+        est_input_tokens=cls.est_input_tokens, est_cost_light=cls.est_cost_light,
+        est_cost_strong=cls.est_cost_strong, warnings=list(cls.warnings),
     )
     if updated is not None:
         mid = notify.send_telegram_html_id(
             t("ai_reply_updated") + "\n\n" + format_proposal_card(updated),
-            chat_id=chat_id,
-            buttons=proposal_buttons(updated),
+            chat_id=chat_id, buttons=proposal_buttons(updated),
         )
         if mid and mid > 0:
             database.set_telegram_message_id(updated.id, mid)

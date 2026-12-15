@@ -72,6 +72,31 @@ def redact_secrets(text: str) -> str:
     return redacted
 
 
+def _parse_claude_response(resp, fallback_model: str) -> LLMResponse:
+    if resp.status_code != 200:
+        snippet = redact_secrets(getattr(resp, "text", "")[:300])
+        raise LLMError(f"Claude API HTTP {resp.status_code}: {snippet}")
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise LLMError(f"Claude API returned invalid JSON: {e}") from None
+
+    blocks = data.get("content") or []
+    text = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+    if not text:
+        raise LLMError("Claude API returned an empty text response.")
+
+    raw_usage = data.get("usage") or {}
+    in_tok, out_tok = int(raw_usage.get("input_tokens") or 0), int(raw_usage.get("output_tokens") or 0)
+    used_model = str(data.get("model") or fallback_model)
+    cost = classifier.estimate_cost_usd(in_tok, out_tok, used_model)
+    return LLMResponse(
+        text=text,
+        usage=LLMUsage(input_tokens=in_tok, output_tokens=out_tok, model=used_model, cost_usd=cost),
+        stop_reason=str(data.get("stop_reason") or ""),
+    )
+
+
 class ClaudeClient:
     """Thin HTTP adapter for Anthropic Messages API using `requests` (zero extra SDK dependencies)."""
 
@@ -87,9 +112,8 @@ class ClaudeClient:
         return key
 
     def complete(self, request: LLMRequest) -> LLMResponse:
-        key = self._get_key()
         headers = {
-            "x-api-key": key,
+            "x-api-key": self._get_key(),
             "anthropic-version": ANTHROPIC_VERSION,
             "content-type": "application/json",
         }
@@ -104,33 +128,7 @@ class ClaudeClient:
             resp = requests.post(self.api_url, headers=headers, json=body, timeout=self.timeout)
         except requests.RequestException as e:
             raise LLMError(f"Claude API request failed: {redact_secrets(str(e))}") from None
-
-        if resp.status_code != 200:
-            snippet = redact_secrets(getattr(resp, "text", "")[:300])
-            raise LLMError(f"Claude API HTTP {resp.status_code}: {snippet}")
-
-        try:
-            data = resp.json()
-        except ValueError as e:
-            raise LLMError(f"Claude API returned invalid JSON: {e}") from None
-
-        blocks = data.get("content") or []
-        text_parts = [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
-        text = "\n".join(p for p in text_parts if p).strip()
-        if not text:
-            raise LLMError("Claude API returned an empty text response.")
-
-        raw_usage = data.get("usage") or {}
-        in_tok = int(raw_usage.get("input_tokens") or 0)
-        out_tok = int(raw_usage.get("output_tokens") or 0)
-        used_model = str(data.get("model") or request.model)
-        cost = classifier.estimate_cost_usd(in_tok, out_tok, used_model)
-
-        return LLMResponse(
-            text=text,
-            usage=LLMUsage(input_tokens=in_tok, output_tokens=out_tok, model=used_model, cost_usd=cost),
-            stop_reason=str(data.get("stop_reason") or ""),
-        )
+        return _parse_claude_response(resp, request.model)
 
 
 class BudgetGuardedClient:

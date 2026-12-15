@@ -155,37 +155,43 @@ def split_task_chunks(text: str, max_tasks_per_chunk: int = 8) -> list[tuple[str
     return chunks
 
 
-def extract_tldr(markdown: str, max_bullets: int = 5) -> list[str]:
-    """Extract up to `max_bullets` concise TL;DR items from generated Markdown."""
-    lines = markdown.splitlines()
+BULLET_LINE_RE = re.compile(r"^(?:[-*•]|\d+[.)])\s+(.+)$")
+
+
+def _extract_tldr_section(lines: list[str], max_bullets: int) -> list[str]:
     in_tldr = False
     bullets: list[str] = []
-
     for line in lines:
         stripped = line.strip()
         if re.match(r"^#{1,3}\s*TL;?DR\b", stripped, re.IGNORECASE):
             in_tldr = True
             continue
-        if in_tldr:
-            if stripped.startswith("#"):
+        if not in_tldr:
+            continue
+        if stripped.startswith("#"):
+            break
+        match = BULLET_LINE_RE.match(stripped)
+        if match:
+            bullets.append(match.group(1).strip())
+            if len(bullets) >= max_bullets:
                 break
-            m = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", stripped)
-            if m:
-                bullets.append(m.group(1).strip())
-                if len(bullets) >= max_bullets:
-                    return bullets
+    return bullets
 
-    if bullets:
-        return bullets[:max_bullets]
 
-    # Graceful fallback: first bullet points or non-heading lines in the document.
+def _fallback_bullets(lines: list[str], max_bullets: int) -> list[str]:
     fallback: list[str] = []
     for line in lines:
         stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped.startswith("```"):
+        if not stripped or stripped.startswith(("#", "```")):
             continue
-        m = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", stripped)
-        fallback.append(m.group(1).strip() if m else stripped)
+        match = BULLET_LINE_RE.match(stripped)
+        fallback.append(match.group(1).strip() if match else stripped)
         if len(fallback) >= max_bullets:
             break
     return fallback
+
+
+def extract_tldr(markdown: str, max_bullets: int = 5) -> list[str]:
+    """Extract up to `max_bullets` concise TL;DR items from generated Markdown."""
+    lines = markdown.splitlines()
+    return _extract_tldr_section(lines, max_bullets) or _fallback_bullets(lines, max_bullets)

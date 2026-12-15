@@ -307,33 +307,18 @@ class AIDatabase:
         est_cost_strong: float | None = None,
         warnings: list[str] | tuple[str, ...] | None = None,
     ) -> JobRecord | None:
-        fields: list[str] = ["updated_at = ?"]
-        values: list = [time.time()]
-        if page_range is not None:
-            fields.append("page_range = ?")
-            values.append(page_range)
-        if custom_instruction is not None:
-            fields.append("custom_instruction = ?")
-            values.append(custom_instruction)
-        if page_count is not None:
-            fields.append("page_count = ?")
-            values.append(page_count)
-        if char_count is not None:
-            fields.append("char_count = ?")
-            values.append(char_count)
-        if est_input_tokens is not None:
-            fields.append("est_input_tokens = ?")
-            values.append(est_input_tokens)
-        if est_cost_light is not None:
-            fields.append("est_cost_light = ?")
-            values.append(est_cost_light)
-        if est_cost_strong is not None:
-            fields.append("est_cost_strong = ?")
-            values.append(est_cost_strong)
-        if warnings is not None:
-            fields.append("warnings_json = ?")
-            values.append(json.dumps(list(warnings)))
-        values.append(job_id)
+        updates = {
+            "page_range": page_range,
+            "custom_instruction": custom_instruction,
+            "page_count": page_count,
+            "char_count": char_count,
+            "est_input_tokens": est_input_tokens,
+            "est_cost_light": est_cost_light,
+            "est_cost_strong": est_cost_strong,
+            "warnings_json": json.dumps(list(warnings)) if warnings is not None else None,
+        }
+        fields = ["updated_at = ?"] + [f"{col} = ?" for col, val in updates.items() if val is not None]
+        values = [time.time()] + [val for val in updates.values() if val is not None] + [job_id]
         with self._connect() as conn:
             conn.execute(f"UPDATE jobs SET {', '.join(fields)} WHERE id = ?", values)
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -399,13 +384,6 @@ class AIDatabase:
             conn.execute(
                 "UPDATE jobs SET status = ?, last_error = ?, updated_at = ? WHERE id = ?",
                 (JobStatus.BUDGET_BLOCKED.value, reason[:1000], time.time(), job_id),
-            )
-
-    def revert_to_proposed(self, job_id: int, error: str = "") -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE jobs SET status = ?, last_error = ?, updated_at = ? WHERE id = ?",
-                (JobStatus.PROPOSED.value, error[:1000], time.time(), job_id),
             )
 
     def record_usage(self, job_id: int | None, model: str, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
