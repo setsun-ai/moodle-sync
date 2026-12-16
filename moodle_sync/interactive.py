@@ -47,7 +47,7 @@ from . import (
     studyplan,
 )
 from .i18n import t
-from .textutil import clean_text, normalize_for_matching
+from .textutil import clean_text, normalize_for_matching, sanitize_component
 
 LIMIT = 3900
 STATE: dict = {}  # the bot serves one chat, so one conversation state
@@ -144,22 +144,55 @@ def _handle_ai_command(chat: str, args: list[str]) -> None:
     show_ai_menu(chat)
 
 
-def _ai_moodle_course_names() -> list[str]:
-    from .files import course_display_name
+def _ai_folder_label(course: dict, cfg: dict, plan_subject: str | None = None) -> str:
+    from .files import course_folder
 
+    raw = course_folder({"course_name": course["fullname"], "plan_subject": plan_subject}, cfg)
+    return sanitize_component(raw, "Course", config.moodle_content_language())
+
+
+def _ai_course_entries(
+    courses: list[dict], cfg: dict, st: dict,
+) -> tuple[list[tuple[int | None, str]], list[dict] | None]:
+    """Resolve Moodle courses to (semester_number, on-disk folder name) pairs matching files.relative_path()."""
+    if not (studyplan.plan_url() or studyplan.study_start()):
+        return [(None, _ai_folder_label(c, cfg)) for c in courses], None
+    try:
+        plan = studyplan.load_plan(st) if studyplan.plan_url() else None
+    except RuntimeError:
+        plan = None
+    assigned = studyplan.assign_courses(courses, plan, cfg, st)
+    try:
+        splits = studyplan.course_splits(courses, plan, st, cfg) if plan else {}
+    except (KeyError, RuntimeError):
+        splits = {}
+    entries: list[tuple[int | None, str]] = []
+    for c in courses:
+        if c["id"] in splits:
+            for sem_num, _sem_folder, subj_folder in splits[c["id"]]:
+                entries.append((sem_num, _ai_folder_label(c, cfg, subj_folder)))
+        else:
+            info = assigned.get(c["id"]) or {}
+            subj = studyplan.subject_folder(info.get("key"), info["subject"], st) if info.get("subject") else None
+            entries.append((info.get("semester"), _ai_folder_label(c, cfg, subj)))
+    return entries, plan
+
+
+def _ai_moodle_course_names() -> list[str]:
     try:
         cfg = config.load_courses_config()
-        return [course_display_name(c["fullname"], cfg) for c in courseprefs.active(moodle.my_courses())]
+        active = courseprefs.active(moodle.my_courses())
+        entries, _ = _ai_course_entries(active, cfg, state_mod.load())
+        return [label for _, label in entries]
     except Exception:
         return []
 
 
 def _ai_current_semester_courses() -> list[str]:
-    """Resolve active, observed courses for the current semester (using studyplan + courseprefs, with offline fallback)."""
+    """Resolve active, observed course folder names for the current semester (matching files.py layout)."""
     import time as time_mod
 
     from .ai import filters as ai_filters
-    from .files import course_display_name
 
     cfg = config.load_courses_config()
     try:
@@ -171,18 +204,17 @@ def _ai_current_semester_courses() -> list[str]:
         off = courseprefs.muted(active, cfg)
         observed = [c for c in active if courseprefs.allows(off, c["id"], "files")] or active
         st = state_mod.load()
+        entries, plan = _ai_course_entries(observed, cfg, st)
         if studyplan.plan_url() or studyplan.study_start():
-            plan = studyplan.load_plan(st) if studyplan.plan_url() else None
-            assigned = studyplan.assign_courses(observed, plan, cfg, st)
             cur_sem = studyplan.semester_by_term(studyplan.term_of(time_mod.time()), plan, studyplan.study_start())
             if cur_sem is None:
-                sems = [a["semester"] for a in assigned.values() if a.get("semester")]
+                sems = [sem for sem, _ in entries if sem]
                 cur_sem = max(sems) if sems else None
             if cur_sem is not None:
-                in_sem = [c for c in observed if assigned.get(c["id"], {}).get("semester") == cur_sem]
+                in_sem = [label for sem, label in entries if sem == cur_sem]
                 if in_sem:
-                    return sorted({course_display_name(c["fullname"], cfg) for c in in_sem}, key=str.casefold)
-        return sorted({course_display_name(c["fullname"], cfg) for c in observed}, key=str.casefold)
+                    return sorted(set(in_sem), key=str.casefold)
+        return sorted({label for _, label in entries}, key=str.casefold)
 
     # Offline fallback: inspect Semester N folders in state.json
     by_sem: dict[int, set[str]] = {}
@@ -1034,7 +1066,16 @@ def run_sync(chat: str, message_id: int, course_ids: list[int] | None, name: str
             edit(chat, message_id, "⏳ " + esc(t("bot_sync_busy")))
             return
         edit(chat, message_id, t("ui_sync_course_started", course=esc(name)))
-        steps = [cli("download", *[arg for cid in course_ids for arg in ("--course", str(cid))]), cli("upload")]
+        dl = cli("download", *[arg for cid in course_ids for arg in ("--course", str(cid))])
+        from . import ai
+        from .ai import config as ai_config
+
+        if ai_config.is_enabled():
+            try:
+                ai.run_sync_step(poll_telegram=False)
+            except Exception as e:
+                print(f"[ai] single-course sync step failed: {notify._redact(str(e))}")
+        steps = [dl, cli("upload")]
     ok = all(p.returncode == 0 for p in steps)
     tail = "\n".join(line for line in steps[0].stdout.strip().splitlines()[-6:])
     edit(chat, message_id, ("✅ " if ok else "❌ ") + t("ui_sync_course_done", course=esc(name))

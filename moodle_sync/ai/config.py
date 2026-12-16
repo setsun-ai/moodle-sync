@@ -1,5 +1,6 @@
 """Configuration and multi-provider presets for the optional AI analysis module (.env / env)."""
 
+import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -267,19 +268,38 @@ def model_pricing(model_name: str, provider_name: str | None = None) -> tuple[fl
 
 # --- course filtering -------------------------------------------------------------------------
 
-def _parse_csv_list(key: str) -> list[str]:
+_JSON_LIST_UNSAFE_RE = re.compile(r'[,#$"\\\n\r]')
+
+
+def _parse_course_list(key: str) -> list[str]:
     raw = core_config.env(key)
     if not raw:
         return []
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            return [str(part).strip() for part in parsed if str(part).strip()]
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
+def _format_course_list(items: list[str]) -> str:
+    cleaned = [item.strip() for item in items if item and item.strip()]
+    if not cleaned:
+        return ""
+    if any(item.startswith("[") or _JSON_LIST_UNSAFE_RE.search(item) for item in cleaned):
+        return json.dumps(cleaned, ensure_ascii=False).replace("#", "\\u0023").replace("$", "\\u0024")
+    return ", ".join(cleaned)
+
+
 def course_whitelist() -> list[str]:
-    return _parse_csv_list("AI_COURSE_WHITELIST")
+    return _parse_course_list("AI_COURSE_WHITELIST")
 
 
 def course_blacklist() -> list[str]:
-    return _parse_csv_list("AI_COURSE_BLACKLIST")
+    return _parse_course_list("AI_COURSE_BLACKLIST")
 
 
 def is_none_selected() -> bool:
@@ -293,7 +313,7 @@ def select_courses(course_names: list[str]) -> None:
     if not cleaned:
         deselect_all_courses()
         return
-    core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(cleaned))
+    core_config.set_env_var("AI_COURSE_WHITELIST", _format_course_list(cleaned))
     core_config.set_env_var("AI_COURSE_BLACKLIST", "")
 
 
@@ -322,22 +342,22 @@ def toggle_course_filter(course_name: str) -> None:
         if any(normalize_for_matching(c) == norm_target for c in wl):
             new_wl = [c for c in wl if normalize_for_matching(c) != norm_target]
             if new_wl:
-                core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(new_wl))
+                core_config.set_env_var("AI_COURSE_WHITELIST", _format_course_list(new_wl))
             else:
                 deselect_all_courses()
         else:
             new_wl = [*wl, target]
             new_bl = [c for c in bl if normalize_for_matching(c) != norm_target]
-            core_config.set_env_var("AI_COURSE_WHITELIST", ", ".join(new_wl))
+            core_config.set_env_var("AI_COURSE_WHITELIST", _format_course_list(new_wl))
             if len(new_bl) != len(bl):
-                core_config.set_env_var("AI_COURSE_BLACKLIST", ", ".join(new_bl))
+                core_config.set_env_var("AI_COURSE_BLACKLIST", _format_course_list(new_bl))
         return
 
     if any(normalize_for_matching(c) == norm_target for c in bl):
         new_bl = [c for c in bl if normalize_for_matching(c) != norm_target]
     else:
         new_bl = [*bl, target]
-    core_config.set_env_var("AI_COURSE_BLACKLIST", ", ".join(new_bl))
+    core_config.set_env_var("AI_COURSE_BLACKLIST", _format_course_list(new_bl))
 
 
 def reset_course_filters() -> None:

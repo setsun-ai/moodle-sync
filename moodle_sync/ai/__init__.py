@@ -32,7 +32,7 @@ def _consume_pending_items(state: dict) -> list[tuple[str, str]]:
     return items
 
 
-def run_sync_step(ai_override: bool | None = None) -> int:
+def run_sync_step(ai_override: bool | None = None, *, poll_telegram: bool = True) -> int:
     """
     Sync runner step (returns 2 if disabled, 0 on success):
     1. Polls pending Telegram interactions (button taps, Reply refinements, /ai commands) idempotently.
@@ -47,14 +47,15 @@ def run_sync_step(ai_override: bool | None = None) -> int:
     database = ai_db.AIDatabase()
 
     # Inside runner.py, step_storage runs immediately after step_ai, so avoid duplicate rclone upload here.
-    polled = ai_tg.poll_updates(db=database, timeout=0, upload_to_cloud=False)
-    if polled:
-        print(f"[ai] processed {polled} Telegram update(s)")
+    if poll_telegram:
+        polled = ai_tg.poll_updates(db=database, timeout=0, upload_to_cloud=False)
+        if polled:
+            print(f"[ai] processed {polled} Telegram update(s)")
 
-    # Re-check toggle in case user just sent `/ai off` during polling!
-    if not is_enabled(cli_override=ai_override):
-        print("[ai] disabled via /ai off")
-        return 2
+        # Re-check toggle in case user just sent `/ai off` during polling!
+        if not is_enabled(cli_override=ai_override):
+            print("[ai] disabled via /ai off")
+            return 2
 
     state = state_mod.load()
     pending_items = _consume_pending_items(state)

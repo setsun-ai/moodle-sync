@@ -94,6 +94,23 @@ class TestAIConfig:
         assert ai_config.course_whitelist() == ["Statystyka", "Machine Learning"]
         assert ai_config.course_blacklist() == ["Wychowanie fizyczne"]
 
+    def test_course_list_preserves_commas_quotes_and_special_chars_across_dotenv_reload(self):
+        courses = [
+            "Modelowanie QSAR, QSPR",
+            'Zespołowy projekt badawczy "edycja 2026"',
+            "Jan Nowak, Wydział (GR1+GR2), II st., 2 sem, 26/27z",
+            "Course #1 & $200",
+        ]
+        ai_config.select_courses(courses)
+        assert ai_config.course_whitelist() == courses
+        # Reload from .env via python-dotenv (same as a fresh scheduled sync process)
+        config.reload()
+        assert ai_config.course_whitelist() == courses
+        # Toggling off a course containing commas removes only that course
+        ai_config.toggle_course_filter("Modelowanie QSAR, QSPR")
+        config.reload()
+        assert ai_config.course_whitelist() == courses[1:]
+
     def test_budget_and_limits_have_safe_defaults(self, monkeypatch):
         assert ai_config.budget_usd() == pytest.approx(3.50)
         assert ai_config.max_pages() == 40
@@ -151,6 +168,14 @@ class TestFilters:
         assert filters.course_allowed("Fizyka", ["analiza"], []) == (False, "course_not_whitelisted")
         # Blacklist overrides whitelist
         assert filters.course_allowed("Analiza Danych", ["analiza"], ["analiza"]) == (False, "course_blacklisted")
+        # Roman numeral suffixes don't leak across semesters (I != II), while fragments still work
+        assert filters.course_allowed("Język angielski II", ["Język angielski I"], []) == (False, "course_not_whitelisted")
+        assert filters.course_allowed("Język angielski II", [], ["Język angielski I"]) == (True, "")
+        assert filters.course_allowed("Język angielski I", ["Język angielski I"], []) == (True, "")
+        assert filters.course_allowed("Zespołowy projekt badawczy II", ["Zespołowy projekt badawczy I"], []) == (
+            False, "course_not_whitelisted",
+        )
+        assert filters.course_allowed("Biostatystyka", ["bio"], []) == (True, "")
 
 
 class TestSQLiteDB:

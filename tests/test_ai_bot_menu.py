@@ -183,6 +183,114 @@ class TestAIMenuNavigation:
         for c in courses:
             assert filters.course_allowed(c["fullname"], [], [])[0] is True
 
+    def test_ai_courses_use_studyplan_folder_names_avoid_duplicates_and_handle_commas_and_splits(self, bot, monkeypatch):
+        from moodle_sync import studyplan
+        from moodle_sync.ai import filters
+
+        monkeypatch.setenv("LANGUAGE", "pl")
+        courses = [
+            {"id": 1, "fullname": "Struktury danych 26/27"},
+            {"id": 2, "fullname": "Jan Nowak, Wydział (GR1+GR2) , II st., 2 sem, 26/27z"},
+            {"id": 3, "fullname": 'Zespołowy projekt badawczy "edycja 2026"'},
+            {"id": 4, "fullname": "Modelowanie QSAR, QSPR"},
+            {"id": 5, "fullname": "Biostatystyka 25/26"},
+        ]
+        monkeypatch.setattr(moodle, "my_courses", lambda: courses)
+        state_mod.save({
+            "downloaded": {
+                "f1": {"path": "Semestr 2/Struktury danych/Laboratoria/dijkstra.py"},
+                "f2": {"path": "Semestr 1/Biostatystyka/Wyklady/w1.pdf"},
+                "f3": {"path": "Semestr 1/Zespołowy projekt badawczy I/brief.pdf"},
+                "f4": {"path": "Semestr 2/Zespołowy projekt badawczy II/brief2.pdf"},
+            }
+        })
+        monkeypatch.setattr(studyplan, "plan_url", lambda: "https://ects.example/plan")
+        monkeypatch.setattr(studyplan, "load_plan", lambda st: [
+            {"number": 1, "year": 2025, "season": "summer", "subjects": []},
+            {"number": 2, "year": 2026, "season": "winter", "subjects": []},
+        ])
+        monkeypatch.setattr(studyplan, "assign_courses", lambda cs, plan, cfg, st: {
+            1: {"semester": 2, "key": "2:sd", "subject": "Struktury danych"},
+            2: {"semester": 2, "key": "2:en", "subject": "Język angielski II"},
+            3: {"semester": 1, "key": "1:zpb", "subject": "Zespołowy projekt badawczy I"},
+            4: {"semester": 2, "key": None, "subject": None},
+            5: {"semester": 1, "key": "1:bio", "subject": "Biostatystyka"},
+        })
+        monkeypatch.setattr(studyplan, "course_splits", lambda cs, plan, st, cfg: {
+            3: [
+                (1, "Semestr 1", "Zespołowy projekt badawczy I"),
+                (2, "Semestr 2", "Zespołowy projekt badawczy II"),
+            ]
+        })
+        monkeypatch.setattr(studyplan, "term_of", lambda ts: (2026, "winter"))
+
+        click("aim:crs")
+        text, _ = bot["edits"][-1]
+        # No Moodle-fullname duplicates next to ECTS folder names
+        assert "Struktury danych 26/27" not in text
+        assert "Jan Nowak" not in text
+        assert "edycja 2026" not in text
+        assert "Struktury danych" in text
+        assert "Język angielski II" in text
+        assert "Modelowanie QSAR, QSPR" in text
+
+        # Tap "Ten semestr" -> selects semester 2 folder names cleanly (with comma course intact)
+        click("aim:csem")
+        config.reload()
+        wl = ai_config.course_whitelist()
+        assert set(wl) == {
+            "Język angielski II",
+            "Modelowanie QSAR, QSPR",
+            "Struktury danych",
+            "Zespołowy projekt badawczy II",
+        }
+        # No shredded comma pieces in the refreshed UI
+        refreshed_text, _ = bot["edits"][-1]
+        assert "QSPR" in refreshed_text
+        assert "1. ✅ 2 sem" not in refreshed_text
+        assert "\n" + "QSPR" not in refreshed_text
+
+        # Real Stage 0 course matching against on-disk paths works!
+        assert filters.course_allowed(
+            filters.infer_course_name("Semestr 2/Struktury danych/Laboratoria/dijkstra.py"), wl, [],
+        ) == (True, "")
+        assert filters.course_allowed(
+            filters.infer_course_name("Semestr 2/Zespołowy projekt badawczy II/brief2.pdf"), wl, [],
+        ) == (True, "")
+        assert filters.course_allowed(
+            filters.infer_course_name("Semestr 1/Zespołowy projekt badawczy I/brief.pdf"), wl, [],
+        ) == (False, "course_not_whitelisted")
+        assert filters.course_allowed(
+            filters.infer_course_name("Semestr 1/Biostatystyka/Wyklady/w1.pdf"), wl, [],
+        ) == (False, "course_not_whitelisted")
+
+    def test_single_course_sync_runs_ai_before_upload_when_enabled(self, bot, monkeypatch):
+        from types import SimpleNamespace
+
+        from moodle_sync import ai
+
+        events: list[str] = []
+        monkeypatch.setattr(moodle, "my_courses", lambda: [{"id": 7, "fullname": "Struktury danych"}])
+        monkeypatch.setattr(
+            interactive, "cli",
+            lambda *args: events.append(args[0]) or SimpleNamespace(returncode=0, stdout="Pobrano: 2"),
+        )
+        monkeypatch.setattr(
+            ai, "run_sync_step",
+            lambda *, poll_telegram=True: events.append(f"ai(poll={poll_telegram})") or 0,
+        )
+
+        # AI disabled -> upload runs right after download, no AI call
+        monkeypatch.setenv("AI_ENABLED", "0")
+        click("syc:7")
+        assert events == ["download", "upload"]
+
+        # AI enabled -> AI step runs AFTER download and BEFORE upload (safe for KEEP_LOCAL=0), without Telegram poll conflict
+        events.clear()
+        monkeypatch.setenv("AI_ENABLED", "1")
+        click("syc:7")
+        assert events == ["download", "ai(poll=False)", "upload"]
+
 
 class TestProposalCardsI18nAndStyle:
     def test_proposal_cards_and_buttons_localize_in_pl_and_en(self, tmp_path, monkeypatch):
