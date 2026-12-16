@@ -2,6 +2,13 @@
 
 🇬🇧 [English](CHANGELOG.md)
 
+## 1.15.1 (2026-12)
+
+- **Poprawka (filtr kursów AI i plan studiów):** `/menu` → **🧠 AI** → **📚 Kursy** oraz przycisk **📅 Ten semestr** wyznaczają teraz dokładnie te same nazwy folderów, których używa `files.py` (nadpisania z `courses.json`, nazwy przedmiotów z planu ECTS i kursy dzielone między semestry), co usuwa duplikaty na liście i naprawia ciche odrzucanie plików (`course_filtered`) podczas synchronizacji.
+- **Poprawka (przecinki i znaki specjalne w listach kursów `.env`):** nazwy kursów zawierające przecinki, cudzysłowy, `#` lub `$` zapisują się bezpiecznie jako lista JSON zgodna z `python-dotenv` w `AI_COURSE_WHITELIST` / `AI_COURSE_BLACKLIST` zamiast ciąć nazwę na kawałki po `,` (z pełną kompatybilnością dla ręcznych list po przecinku).
+- **Poprawka (liczby rzymskie w filtrze kursów):** końcówki z liczbami rzymskimi (np. `Przedmiot I` vs `Przedmiot II`) nie dopasowują się już błędnie między semestrami.
+- **Poprawka (pojedynczy `/sync` kursu):** ręczne `/sync` wybranego kursu w bocie uruchamia teraz krok propozycji AI między `download` a `upload`, gdy `AI_ENABLED=1` (dzięki czemu propozycje nie giną przy `KEEP_LOCAL=0`).
+
 ## 1.15.0 (2026-12)
 
 - 🔌 **Asystent AI dla wielu dostawców (samo `requests`, zero dodatkowych SDK):** przełączaj między **Anthropic**, **Google Gemini** (nagłówek `x-goog-api-key`, nigdy `?key=` w URL), **OpenAI**, **OpenRouter**, **Groq**, **Ollama** (lokalnie za darmo, bez klucza API) oraz dowolnym endpointem **Custom** (`AI_BASE_URL`). Dotychczasowe `.env` z samym `ANTHROPIC_API_KEY` automatycznie wykrywa Anthropic bez ręcznych zmian.

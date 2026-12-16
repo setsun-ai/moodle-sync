@@ -2,6 +2,13 @@
 
 🇵🇱 [Po polsku](CHANGELOG.pl.md)
 
+## 1.15.1 (2026-12)
+
+- **Fix (AI course filter & study plan):** `/menu` → **🧠 AI** → **📚 Courses** and **📅 This term** now resolve courses to the exact on-disk folder names used by `files.py` (`courses.json` overrides, ECTS `studyplan` subject names, and split multi-semester courses), preventing duplicate entries and silent `course_filtered` drops during sync.
+- **Fix (commas & special characters in `.env` course lists):** course names containing commas, quotes, `#`, or `$` are stored safely as a dotenv-compatible JSON list in `AI_COURSE_WHITELIST` / `AI_COURSE_BLACKLIST` instead of splitting on `,`, while keeping plain comma-separated `.env` entries fully supported.
+- **Fix (Roman numeral matching):** trailing Roman numeral suffixes (e.g. `Course I` vs `Course II`) no longer false-match across semesters in `AI_COURSE_WHITELIST` / `AI_COURSE_BLACKLIST`.
+- **Fix (single-course `/sync`):** running `/sync` for a single course in the Telegram bot now runs the AI proposal step between `download` and `upload` when `AI_ENABLED=1` (preventing lost proposals with `KEEP_LOCAL=0`).
+
 ## 1.15.0 (2026-12)
 
 - 🔌 **Multi-provider AI assistant (pure `requests`, zero extra SDKs):** switch freely between **Anthropic**, **Google Gemini** (`x-goog-api-key` header, never `?key=` in URLs), **OpenAI**, **OpenRouter**, **Groq**, **Ollama** (local & free, no API key needed), and any OpenAI-compatible **Custom** endpoint (`AI_BASE_URL`). Existing `.env` files with `ANTHROPIC_API_KEY` auto-detect Anthropic with zero manual changes.
